@@ -44,9 +44,25 @@ function Find-Tool([string] $name) {
         "C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Tools\Llvm\*\bin\$name.exe" `
         -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch '\\ARM64\\' } |
-        Sort-Object { if ($_.FullName -match '\\x64\\') { 0 } else { 1 } } |
         Select-Object -ExpandProperty FullName)
-    return $found | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $found = @($found | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)
+
+    # Two Visual Studio installs can each carry a Clang component - and the
+    # older one's parser is not the one the MSVC STL in use accepts. Take the
+    # newest version on the machine, not whichever path a glob returned first.
+    $best = $null
+    $bestVersion = $null
+    foreach ($candidate in $found) {
+        $text = (& $candidate --version 2>$null | Out-String)
+        $version = if ($text -match 'version (\d+)\.(\d+)\.(\d+)') {
+            [version]($matches[1] + '.' + $matches[2] + '.' + $matches[3])
+        } else { [version]'0.0.0' }
+        if (-not $bestVersion -or $version -gt $bestVersion) {
+            $best = $candidate
+            $bestVersion = $version
+        }
+    }
+    return $best
 }
 
 $clangTidy = Find-Tool 'clang-tidy'

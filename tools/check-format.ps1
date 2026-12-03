@@ -34,10 +34,26 @@ try {
         'C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Tools\Llvm\*\bin\clang-format.exe' `
         -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -notmatch '\\ARM64\\' } |
-        Sort-Object { if ($_.FullName -match '\\x64\\') { 0 } else { 1 } } |
         Select-Object -ExpandProperty FullName)
+    $candidates = @($candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)
 
-    $clangFormat = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    # Two Visual Studio installs can each carry a Clang component, and an older
+    # install's clang-format is not the one .clang-format was written against.
+    # Take the newest version on the machine, not whichever path a glob returned
+    # first: 12 spells a lambda differently from 19, and the gate would name files
+    # that are already clean.
+    $clangFormat = $null
+    $newest = $null
+    foreach ($candidate in $candidates) {
+        $text = (& $candidate --version 2>$null | Out-String)
+        $version = if ($text -match 'version (\d+)\.(\d+)\.(\d+)') {
+            [version]($matches[1] + '.' + $matches[2] + '.' + $matches[3])
+        } else { [version]'0.0.0' }
+        if (-not $newest -or $version -gt $newest) {
+            $newest = $version
+            $clangFormat = $candidate
+        }
+    }
     if (-not $clangFormat) {
         Write-Host 'clang-format was not found.'
         Write-Host 'Install LLVM, or the Visual Studio "C++ Clang Compiler for Windows" component.'
