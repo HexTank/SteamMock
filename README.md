@@ -90,11 +90,12 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
   narrows 826 rows, and `set only` reads back what is in force. An entry is a `scripted` entry, so `ret`,
   `out` and `then` mean here what they mean in a scenario file; Enter sets it, and an empty box takes it
   off. An answer set this way needs no restart, and is recorded as `via: live`.
-* **Overlay.** Shift+Tab opens the page the game asked Steam for - friends, achievements, stats, a
-  web or store page, or an invite dialog - and Shift+Tab or **Close** closes it. The friends list
-  sends one invite when a friend is picked, instead of inviting everybody a game has; the game is
-  told the overlay activated and deactivated through `GameOverlayActivated_t`, and the page it asked
-  for is what is drawn.
+* **Overlay.** Each game gets its own overlay window, placed over that game's frame the way Steam's
+  is, and Shift+Tab acts on whichever game has focus - two clients run two overlays, each over its
+  own window. It opens the page the game asked Steam for - friends, achievements, stats, a web or
+  store page, or an invite dialog - and Shift+Tab or **Close** closes it. The friends list sends one
+  invite when a friend is picked, instead of inviting everybody a game has; the game is told the
+  overlay activated and deactivated through `GameOverlayActivated_t`.
 * **Game state.** Who the game thinks it is talking to: app id, Steam id, persona, language, and the
   stats and achievements it has been told about.
 

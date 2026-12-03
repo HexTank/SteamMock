@@ -262,7 +262,7 @@ if(STEAMMOCK_BUILD_GUI)
     set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
     add_subdirectory(external/glfw EXCLUDE_FROM_ALL)
 
-    add_executable(steammock_gui src/gui_main.cpp)
+    add_executable(steammock_gui src/gui_main.cpp src/overlay_window.cpp)
     target_link_libraries(steammock_gui PRIVATE steammock_backend imgui glfw opengl32)
     target_include_directories(steammock_gui SYSTEM PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/external/glfw/include)
