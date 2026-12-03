@@ -1,5 +1,6 @@
 #include "bridge/session.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iterator>
@@ -178,6 +179,13 @@ Answer from_state_out(Json ret, Json out)
 {
     Answer answer = answered_with_out(std::move(ret), std::move(out));
     answer.via = kStateVia;
+    return answer;
+}
+
+Answer from_state_events(Json ret, Json events)
+{
+    Answer answer = from_state(std::move(ret));
+    answer.events = std::move(events);
     return answer;
 }
 
@@ -457,6 +465,178 @@ Answer h_achievement_display_attribute(Session& session, const Json& args)
         Json(key == "name" ? achievement.display_name : achievement.display_description));
 }
 
+// --- the overlay -----------------------------------------------------------
+// Steam's overlay belongs to the client rather than the game: a game asks for a
+// page to be shown and is told when the overlay opens or closes, and everything
+// else - the friends list, the achievements, the store page it draws - is the
+// client's own. This harness has no client to inject into a game's frame, so what
+// is modelled here is the part a game can observe: whether the overlay exists,
+// where its toasts go, the page it was asked for, and the activation callback.
+
+// Opening the overlay posts one callback, and only when it was not already open.
+// Steam does not post a second "active" when a page changes while the overlay is
+// up, and a game that counted them would see a different run from one that did.
+Answer open_overlay(Session& session, bool user_initiated)
+{
+    OverlayState& overlay = session.overlay();
+    if (!overlay.enabled || overlay.active)
+    {
+        return from_state(Json());
+    }
+    overlay.active = true;
+    Json events = Json::array();
+    events.push_back(session.overlay_activated_event(true, user_initiated));
+    return from_state_events(Json(), std::move(events));
+}
+
+Answer h_overlay_enabled(Session& session, const Json&)
+{
+    return from_state(Json(session.overlay().enabled));
+}
+
+// The overlay's present hook is the client's business: a game asks whether it has
+// to hand the overlay a frame, and a stub that stands in for the client has none
+// to hand it. Steam answers false unless that hook is in play, so this does too.
+Answer h_overlay_needs_present(Session&, const Json&)
+{
+    return from_state(Json(false));
+}
+
+Answer h_set_overlay_notification_position(Session& session, const Json& args)
+{
+    if (const Json* value = json_member(args, "eNotificationPosition"))
+    {
+        // Steam's four places are 0..3. Anything else is not somewhere a toast can
+        // go, and is ignored rather than stored: the last place that worked stays.
+        const std::int64_t position = to_int64(*value, -1);
+        if (position >= 0 && position <= 3)
+        {
+            session.overlay().notification_position = static_cast<std::int32_t>(position);
+        }
+    }
+    return from_state(Json());
+}
+
+Answer h_set_overlay_notification_inset(Session& session, const Json& args)
+{
+    if (const Json* value = json_member(args, "nHorizontalInset"))
+    {
+        session.overlay().inset_horizontal = static_cast<std::int32_t>(to_int64(*value, 0));
+    }
+    if (const Json* value = json_member(args, "nVerticalInset"))
+    {
+        session.overlay().inset_vertical = static_cast<std::int32_t>(to_int64(*value, 0));
+    }
+    return from_state(Json());
+}
+
+Answer h_activate_game_overlay(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    const std::string dialog = string_member(args, "pchDialog");
+    // Steam treats an empty page as the default one, which is the friends list.
+    overlay.dialog = dialog.empty() ? "friends" : dialog;
+    return open_overlay(session, false);
+}
+
+Answer h_activate_game_overlay_to_user(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    const std::string dialog = string_member(args, "pchDialog");
+    overlay.dialog = dialog.empty() ? "steamid" : dialog;
+    if (const Json* user = json_member(args, "steamID"))
+    {
+        overlay.user = static_cast<std::uint64_t>(to_int64(*user, 0));
+    }
+    return open_overlay(session, false);
+}
+
+Answer h_activate_game_overlay_to_web_page(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    overlay.dialog = "web";
+    overlay.url = string_member(args, "pchURL");
+    if (const Json* mode = json_member(args, "eMode"))
+    {
+        overlay.web_mode = static_cast<std::uint32_t>(to_int64(*mode, 0));
+    }
+    return open_overlay(session, false);
+}
+
+Answer h_activate_game_overlay_to_store(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    overlay.dialog = "store";
+    if (const Json* app = json_member(args, "nAppID"))
+    {
+        overlay.store_app = static_cast<std::uint32_t>(to_int64(*app, 0));
+    }
+    if (const Json* flag = json_member(args, "eFlag"))
+    {
+        overlay.store_flag = static_cast<std::uint32_t>(to_int64(*flag, 0));
+    }
+    return open_overlay(session, false);
+}
+
+// The invite dialog is the one Activate call with a room in it, and the reason the
+// harness exists: a game hands Steam a lobby and nothing else, because the overlay
+// is where a person picks the friend. What opens here is the dialog; the pick
+// arrives later, from the live view, and is what sends the invite.
+Answer h_activate_game_overlay_invite_dialog(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    overlay.dialog = "invite";
+    if (const Json* lobby = json_member(args, "steamIDLobby"))
+    {
+        overlay.lobby = static_cast<std::uint64_t>(to_int64(*lobby, 0));
+    }
+    return open_overlay(session, false);
+}
+
+Answer h_activate_game_overlay_invite_dialog_connect_string(Session& session, const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    overlay.dialog = "invite";
+    overlay.connect_string = string_member(args, "pchConnectString");
+    return open_overlay(session, false);
+}
+
+Answer h_activate_game_overlay_remote_play_together_invite_dialog(Session& session,
+                                                                  const Json& args)
+{
+    OverlayState& overlay = session.overlay();
+    overlay.clear_context();
+    overlay.dialog = "invite";
+    if (const Json* lobby = json_member(args, "steamIDLobby"))
+    {
+        overlay.lobby = static_cast<std::uint64_t>(to_int64(*lobby, 0));
+    }
+    return open_overlay(session, false);
+}
+
+// A protocol the overlay's browser should send back to the game. Steam answers
+// whether it took it; an empty string is not a protocol and is refused.
+Answer h_register_protocol_in_overlay_browser(Session& session, const Json& args)
+{
+    const std::string protocol = string_member(args, "pchProtocol");
+    if (protocol.empty())
+    {
+        return from_state(Json(false));
+    }
+    std::vector<std::string>& protocols = session.overlay().protocols;
+    if (std::find(protocols.begin(), protocols.end(), protocol) == protocols.end())
+    {
+        protocols.push_back(protocol);
+    }
+    return from_state(Json(true));
+}
+
 // Calls answered from session state. Everything absent here is either scripted
 // by the scenario or reported as "no opinion", which makes the stub fall back to
 // the value it would use with Steam not running.
@@ -477,6 +657,26 @@ constexpr HandlerEntry kHandlers[] = {
     {"SteamAPI_ISteamFriends_GetFriendCount", &h_friend_count},
     {"SteamAPI_ISteamFriends_GetFriendByIndex", &h_friend_by_index},
     {"SteamAPI_ISteamFriends_GetFriendPersonaName", &h_friend_persona_name},
+    // The overlay's own surface. A game can see whether it exists, where its toasts
+    // go, and which page it asked for; the page itself is drawn by the harness, not
+    // by anything in this process.
+    {"SteamAPI_ISteamFriends_ActivateGameOverlay", &h_activate_game_overlay},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayToUser", &h_activate_game_overlay_to_user},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage",
+     &h_activate_game_overlay_to_web_page},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayToStore", &h_activate_game_overlay_to_store},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog",
+     &h_activate_game_overlay_invite_dialog},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString",
+     &h_activate_game_overlay_invite_dialog_connect_string},
+    {"SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog",
+     &h_activate_game_overlay_remote_play_together_invite_dialog},
+    {"SteamAPI_ISteamFriends_RegisterProtocolInOverlayBrowser",
+     &h_register_protocol_in_overlay_browser},
+    {"SteamAPI_ISteamUtils_IsOverlayEnabled", &h_overlay_enabled},
+    {"SteamAPI_ISteamUtils_BOverlayNeedsPresent", &h_overlay_needs_present},
+    {"SteamAPI_ISteamUtils_SetOverlayNotificationPosition", &h_set_overlay_notification_position},
+    {"SteamAPI_ISteamUtils_SetOverlayNotificationInset", &h_set_overlay_notification_inset},
     {"SteamAPI_ISteamUtils_GetAppID", &h_app_id},
     // The language a game is running in is ISteamApps' call in every SDK this has
     // been read from, and the layouts put that name on the wire: answering the
@@ -549,6 +749,10 @@ Profile Profile::from_json(const std::string& profile_name, const Json& data)
     if (const Json* value = json_member(data, "build_id"))
     {
         profile.build_id = to_int64(*value, profile.build_id);
+    }
+    if (const Json* value = json_member(data, "overlay_enabled"))
+    {
+        profile.overlay_enabled = to_bool(*value, profile.overlay_enabled);
     }
 
     if (const Json* value = json_member(data, "stats"); value != nullptr && value->is_object())
@@ -714,6 +918,10 @@ Session::Session(std::string id, const Json& hello, Profile profile, Store* stor
     : _id(std::move(id)), _profile(std::move(profile)), _store(store),
       _started(std::chrono::system_clock::now())
 {
+    // The overlay's availability is a profile setting, the way Steam's is a client
+    // setting: what a scenario says here is what IsOverlayEnabled answers and what an
+    // Activate call is allowed to open.
+    _overlay.enabled = _profile.overlay_enabled;
     if (hello.is_object())
     {
         if (const Json* pid = json_member(hello, "pid"))
@@ -784,6 +992,19 @@ Answer Session::handle(const std::string& name, const Json& args)
         }
     }
     return Answer{};
+}
+
+Json Session::overlay_activated_event(bool active, bool user_initiated) const
+{
+    Json fields = Json::object();
+    fields["m_bActive"] = Json(active ? 1 : 0);
+    fields["m_bUserInitiated"] = Json(user_initiated);
+    fields["m_nAppID"] = Json(static_cast<std::uint32_t>(_profile.app_id));
+
+    Json event = Json::object();
+    event["event"] = Json("GameOverlayActivated_t");
+    event["in"] = std::move(fields);
+    return event;
 }
 
 std::vector<std::string> state_handled_calls()

@@ -66,6 +66,16 @@ struct CallRecord
     Json to_json() const;
 };
 
+// One friend as the live view draws them: who they are, and whether this run
+// already has them seated in the room the overlay is inviting into.
+struct FriendSnapshot
+{
+    std::uint64_t steam_id = 0;
+    std::string persona_name;
+    std::string profile;
+    bool in_lobby = false;
+};
+
 // What one connected game looks like from outside, without handing out a pointer
 // into the server's own state.
 struct SessionSnapshot
@@ -77,6 +87,11 @@ struct SessionSnapshot
     std::string profile;
     std::vector<std::pair<std::string, std::int64_t>> stats;
     std::vector<Achievement> achievements;
+    // What the Steam overlay is doing for this game, and the friends its invite
+    // dialog has to offer. Snapshotted like the rest of this: the live view draws
+    // it, and the server answers the calls behind it.
+    OverlayState overlay;
+    std::vector<FriendSnapshot> friends;
     std::size_t call_count = 0;
     bool connected = false;
     std::int64_t connected_at_unix_ms = 0;
@@ -193,7 +208,17 @@ class Server
     // worth being able to set while the run is going.
     std::vector<std::string> profile_names() const;
 
+    // The live view's mock overlay. It opens and closes the page the game asked for, and
+    // sends one invite when a person picks a friend - what real Steam's overlay does with
+    // the same two gestures. Both act on one session by id, because the overlay belongs to
+    // a game, and both tell that game through the inbox and GameOverlayActivated_t.
+    void set_overlay_active(const std::string& session_id, bool active, bool user_initiated);
+    void open_overlay(const std::string& session_id, const std::string& dialog);
+    bool invite_from_overlay(const std::string& session_id, std::uint64_t friend_id);
+
   private:
+    Session* find_session(const std::string& id) noexcept;
+
     void log(LogLevel level, const std::string& message) const;
     void accept_loop(std::uintptr_t listener);
     // One connection, with everything it can throw caught and its socket closed exactly

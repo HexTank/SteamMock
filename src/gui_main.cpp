@@ -24,6 +24,7 @@
 // ---------------------------------------------------------------------------
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +45,12 @@
 #include "bridge/server.hpp"
 #include "bridge/surface.hpp"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 #include <GLFW/glfw3.h>
 
 #include <imgui.h>
@@ -54,8 +61,10 @@ namespace
 {
 
 using steammock::CallRecord;
+using steammock::FriendSnapshot;
 using steammock::Json;
 using steammock::LogLevel;
+using steammock::OverlayState;
 using steammock::Overrides;
 using steammock::Server;
 using steammock::ServerOptions;
@@ -71,6 +80,34 @@ constexpr std::size_t kMaxLogLines = 2000;
 // the transcript, and this is a window on the newest of it. Generous, because scrolling
 // back through what a game asked is the point of the list.
 constexpr std::size_t kMaxCallRows = 20000;
+
+// Shift+Tab, seen while the game rather than this window has focus - which is where
+// Steam's overlay sees it. The callback only sets a flag; the frame loop is what opens
+// or closes the overlay, so nothing here runs in the middle of a message the window is
+// handling.
+std::atomic<bool> g_overlay_hotkey{false};
+
+#if defined(_WIN32)
+LRESULT CALLBACK overlay_hotkey_proc(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HC_ACTION && (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN))
+    {
+        // The message delivers the pointer as LPARAM, so this is the API's cast rather
+        // than a shortcut around a type - which is what the check cannot see.
+        const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>( // NOLINT(performance-no-int-to-ptr)
+            lparam);
+        if (key->vkCode == VK_TAB && (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+        {
+            g_overlay_hotkey.store(true);
+            // Steam consumes Shift+Tab while its overlay is up, so the game does not
+            // also see it as input; a hook that let it through would be a hotkey the
+            // game acted on as well.
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+#endif
 
 // The port field, read the way the console front end reads its own option. Empty
 // or unreadable means "let the operating system pick one", which is what the hint
@@ -245,6 +282,31 @@ class LiveView
 
     void set_state(const char* state) { std::snprintf(_state, sizeof(_state), "%s", state); }
 
+    // Shift+Tab. Real Steam has one overlay per game, and the one it belongs to is the
+    // game with focus; this window cannot know which game that is, so it uses the row the
+    // reader has selected - the one game this window already names.
+    void toggle_overlay()
+    {
+        if (!_server || _selected.empty())
+        {
+            return;
+        }
+        const SessionSnapshot* game = selected();
+        if (game == nullptr)
+        {
+            return;
+        }
+        _overlay_note.clear();
+        if (game->overlay.active)
+        {
+            _server->set_overlay_active(game->id, false, true);
+        }
+        else
+        {
+            _server->open_overlay(game->id, "friends");
+        }
+    }
+
     void draw()
     {
         if (_start_on_launch)
@@ -257,6 +319,7 @@ class LiveView
         pull();
 
         draw_layout();
+        draw_overlay();
     }
 
   private:
@@ -315,6 +378,229 @@ class LiveView
 
         ImGui::PopStyleVar();
         ImGui::End();
+    }
+
+    // -- the overlay ---------------------------------------------------------
+
+    // The page a game asked Steam to show. It is drawn here rather than over the game
+    // because the harness has no way into a game's frame; the calls, the state and the
+    // callback behind it are the same ones Steam's own overlay would sit in front of.
+    void draw_overlay()
+    {
+        if (!_server)
+        {
+            return;
+        }
+        const SessionSnapshot* game = selected();
+        if (game == nullptr || !game->overlay.active)
+        {
+            return;
+        }
+        const OverlayState& overlay = game->overlay;
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.08f,
+                                       viewport->WorkPos.y + viewport->WorkSize.y * 0.06f),
+                                ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize(
+            ImVec2(viewport->WorkSize.x * 0.84f, viewport->WorkSize.y * 0.88f),
+            ImGuiCond_Appearing);
+        ImGui::SetNextWindowFocus();
+        if (!ImGui::Begin("Steam overlay", nullptr, ImGuiWindowFlags_NoCollapse))
+        {
+            ImGui::End();
+            return;
+        }
+
+        ImGui::TextUnformatted("STEAM");
+        ImGui::SameLine();
+        ImGui::TextDisabled("overlay  //  %s  //  %s", game->exe.c_str(), game->profile.c_str());
+        ImGui::SameLine(std::max(ImGui::GetContentRegionMax().x - 90.0f, 0.0f));
+        if (ImGui::Button("Close"))
+        {
+            _server->set_overlay_active(game->id, false, true);
+        }
+        if (!_overlay_note.empty())
+        {
+            ImGui::TextWrapped("%s", _overlay_note.c_str());
+        }
+        ImGui::Separator();
+
+        const std::string& dialog = overlay.dialog;
+        const bool page = !overlay.url.empty() || overlay.store_app != 0 ||
+                          !overlay.connect_string.empty() || overlay.user != 0;
+        if (ImGui::BeginTabBar("overlay_tabs"))
+        {
+            const ImGuiTabItemFlags friends_selected =
+                dialog == "invite" || dialog == "friends" ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem("Friends", nullptr, friends_selected))
+            {
+                draw_overlay_friends(*game);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Achievements"))
+            {
+                draw_overlay_achievements(*game);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Stats"))
+            {
+                draw_overlay_stats(*game);
+                ImGui::EndTabItem();
+            }
+            if (page && ImGui::BeginTabItem("Page", nullptr, ImGuiTabItemFlags_SetSelected))
+            {
+                draw_overlay_page(overlay);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Settings", nullptr,
+                                    dialog == "settings" ? ImGuiTabItemFlags_SetSelected : 0))
+            {
+                draw_overlay_settings(overlay);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+        ImGui::End();
+    }
+
+    void draw_overlay_friends(const SessionSnapshot& game)
+    {
+        const OverlayState& overlay = game.overlay;
+        if (overlay.lobby != 0)
+        {
+            ImGui::Text("Inviting into lobby %llu",
+                        static_cast<unsigned long long>(overlay.lobby));
+        }
+        else if (!overlay.connect_string.empty())
+        {
+            ImGui::Text("Inviting into %s", overlay.connect_string.c_str());
+        }
+        else
+        {
+            ImGui::TextDisabled("The friends list. No lobby was named to invite into.");
+        }
+        ImGui::Separator();
+        if (game.friends.empty())
+        {
+            ImGui::TextDisabled("This profile has no friends.");
+            return;
+        }
+        const ImGuiTableFlags flags =
+            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
+        if (ImGui::BeginTable("overlay_friends", 3, flags))
+        {
+            ImGui::TableSetupColumn("friend");
+            ImGui::TableSetupColumn("identity");
+            ImGui::TableSetupColumn("");
+            ImGui::TableHeadersRow();
+            for (const FriendSnapshot& friend_entry : game.friends)
+            {
+                ImGui::PushID(static_cast<int>(friend_entry.steam_id));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(friend_entry.persona_name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("%s", friend_entry.profile.empty()
+                                              ? "not in this run"
+                                              : friend_entry.profile.c_str());
+                ImGui::TableNextColumn();
+                ImGui::BeginDisabled(friend_entry.in_lobby || overlay.lobby == 0);
+                if (ImGui::Button(friend_entry.in_lobby ? "in lobby" : "Invite"))
+                {
+                    _overlay_note =
+                        _server->invite_from_overlay(game.id, friend_entry.steam_id)
+                            ? "invited " + friend_entry.persona_name
+                            : "could not invite " + friend_entry.persona_name;
+                }
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    void draw_overlay_achievements(const SessionSnapshot& game)
+    {
+        if (game.achievements.empty())
+        {
+            ImGui::TextDisabled("This profile has no achievements.");
+            return;
+        }
+        for (const steammock::Achievement& achievement : game.achievements)
+        {
+            ImGui::Text("%s %s", achievement.achieved ? "[x]" : "[ ]",
+                        achievement.name.c_str());
+            if (!achievement.display_description.empty())
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", achievement.display_description.c_str());
+            }
+        }
+    }
+
+    void draw_overlay_stats(const SessionSnapshot& game)
+    {
+        if (game.stats.empty())
+        {
+            ImGui::TextDisabled("This profile has no stats.");
+            return;
+        }
+        if (ImGui::BeginTable("overlay_stats", 2,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg))
+        {
+            ImGui::TableSetupColumn("stat");
+            ImGui::TableSetupColumn("value");
+            ImGui::TableHeadersRow();
+            for (const auto& [name, value] : game.stats)
+            {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%lld", static_cast<long long>(value));
+            }
+            ImGui::EndTable();
+        }
+    }
+
+    void draw_overlay_page(const OverlayState& overlay)
+    {
+        if (!overlay.url.empty())
+        {
+            ImGui::TextUnformatted("Web page");
+            ImGui::TextWrapped("%s", overlay.url.c_str());
+        }
+        if (overlay.store_app != 0)
+        {
+            ImGui::Text("Store page for app %u", static_cast<unsigned>(overlay.store_app));
+        }
+        if (!overlay.connect_string.empty())
+        {
+            ImGui::TextUnformatted("Connect string");
+            ImGui::TextWrapped("%s", overlay.connect_string.c_str());
+        }
+        if (overlay.user != 0)
+        {
+            ImGui::Text("User %llu", static_cast<unsigned long long>(overlay.user));
+        }
+    }
+
+    void draw_overlay_settings(const OverlayState& overlay)
+    {
+        const char* positions[] = {"top-left", "top-right", "bottom-left", "bottom-right"};
+        const std::int32_t position = overlay.notification_position;
+        ImGui::Text("Notifications: %s",
+                    position >= 0 && position <= 3 ? positions[position] : "unknown");
+        ImGui::Text("Inset: %d x %d", overlay.inset_horizontal, overlay.inset_vertical);
+        ImGui::Text("Overlay enabled: %s", overlay.enabled ? "yes" : "no");
+        if (!overlay.protocols.empty())
+        {
+            ImGui::TextUnformatted("Protocols");
+            for (const std::string& protocol : overlay.protocols)
+            {
+                ImGui::BulletText("%s", protocol.c_str());
+            }
+        }
     }
 
     template <typename Draw>
@@ -1366,6 +1652,10 @@ class LiveView
     bool _only_overridden = false;
     std::string _override_note;
 
+    // What the last invite from the overlay said: a friend's name when it went, and
+    // the same name when it did not. Cleared when the overlay is toggled.
+    std::string _overlay_note;
+
     std::mutex _log_mutex;
     std::vector<std::string> _log;
 };
@@ -1471,22 +1761,45 @@ int run(int argc, char** argv)
     // context and the ImGui context still open and `glfwTerminate()` never run. The window is
     // released on every way out of this function now, not only the one where the loop ended
     // by itself.
+#if defined(_WIN32)
+    // Shift+Tab while the game has focus, which is where Steam's overlay hears it. The
+    // hook only sets a flag; the frame loop is what opens or closes the overlay.
+    HHOOK overlay_hook =
+        SetWindowsHookExW(WH_KEYBOARD_LL, overlay_hotkey_proc, GetModuleHandleW(nullptr), 0);
+#endif
     struct LiveViewCleanup
     {
         GLFWwindow* window;
+#if defined(_WIN32)
+        HHOOK overlay_hook;
+#endif
         ~LiveViewCleanup()
         {
+#if defined(_WIN32)
+            if (overlay_hook != nullptr)
+            {
+                UnhookWindowsHookEx(overlay_hook);
+            }
+#endif
             ImGui_ImplOpenGL3_Shutdown();
             ImGui_ImplGlfw_Shutdown();
             ImGui::DestroyContext();
             glfwDestroyWindow(window);
             glfwTerminate();
         }
+#if defined(_WIN32)
+    } cleanup{window, overlay_hook};
+#else
     } cleanup{window};
+#endif
 
     while (glfwWindowShouldClose(window) == 0)
     {
         glfwPollEvents();
+        if (g_overlay_hotkey.exchange(false))
+        {
+            view.toggle_overlay();
+        }
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();

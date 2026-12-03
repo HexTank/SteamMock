@@ -28,7 +28,8 @@ own test app runs against it through a lobby, a match, a leaderboard and its inv
 | 🟢 | Leaderboards | a real board, filled by the players in this run |
 | 🟢 | Stats and achievements | read and written, per profile, and kept between runs when a state file is asked for |
 | 🟢 | Inventory | a catalogue, and what the player holds |
-| 🟡 | Controller, overlay, hosted logon | a scenario answers a few calls, the rest default |
+| 🟢 | Overlay | the page a game asks for, notification placement, and the activation callback; the live view draws it, Shift+Tab included |
+| 🟡 | Controller, hosted logon | a scenario answers a few calls, the rest default |
 | 🔴 | Music, video, screenshots, HTTP, UGC, Remote Storage, the HTML page, the server browser, parties, and the rest | nothing yet |
 
 Valve's own test app exercises the green rows end to end. Two clients meet in a lobby, authenticate
@@ -89,6 +90,11 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
   narrows 826 rows, and `set only` reads back what is in force. An entry is a `scripted` entry, so `ret`,
   `out` and `then` mean here what they mean in a scenario file; Enter sets it, and an empty box takes it
   off. An answer set this way needs no restart, and is recorded as `via: live`.
+* **Overlay.** Shift+Tab opens the page the game asked Steam for - friends, achievements, stats, a
+  web or store page, or an invite dialog - and Shift+Tab or **Close** closes it. The friends list
+  sends one invite when a friend is picked, instead of inviting everybody a game has; the game is
+  told the overlay activated and deactivated through `GameOverlayActivated_t`, and the page it asked
+  for is what is drawn.
 * **Game state.** Who the game thinks it is talking to: app id, Steam id, persona, language, and the
   stats and achievements it has been told about.
 

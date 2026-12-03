@@ -353,8 +353,6 @@ constexpr const char* kSetLobbyGameServer = "SteamAPI_ISteamMatchmaking_SetLobby
 constexpr const char* kGetLobbyGameServer = "SteamAPI_ISteamMatchmaking_GetLobbyGameServer";
 constexpr const char* kGetFriendPersonaName = "SteamAPI_ISteamFriends_GetFriendPersonaName";
 constexpr const char* kInviteUserToLobby = "SteamAPI_ISteamMatchmaking_InviteUserToLobby";
-constexpr const char* kActivateGameOverlayInviteDialog =
-    "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog";
 constexpr const char* kGameServerInit = "SteamInternal_GameServer_Init";
 constexpr const char* kGameServerGetSteamID = "SteamAPI_ISteamGameServer_GetSteamID";
 constexpr const char* kSendP2PPacket = "SteamAPI_ISteamNetworking_SendP2PPacket";
@@ -405,7 +403,6 @@ std::vector<std::string> LobbyWorld::handled_calls()
         kGetLobbyGameServer,
         kGetFriendPersonaName,
         kInviteUserToLobby,
-        kActivateGameOverlayInviteDialog,
         // Listened to without being answered - see answer() - and it belongs in this list
         // all the same: this is the surface a test proves the world knows, and a call the
         // world reads the port out of is one it handles.
@@ -446,6 +443,45 @@ const Lobby* LobbyWorld::find_lobby(std::uint64_t id) const noexcept
         }
     }
     return nullptr;
+}
+
+bool LobbyWorld::invite_friend(const Session& session, std::uint64_t lobby_id,
+                               std::uint64_t invitee,
+                               std::vector<std::pair<std::uint64_t, Json>>& notifications,
+                               bool then_join)
+{
+    // An invite comes from inside the room it is for: a game standing nowhere has no
+    // room to name and no member to attribute the invite to.
+    Lobby* lobby = find_lobby(lobby_id);
+    const std::uint64_t me = session.profile().steam_id;
+    if (lobby == nullptr || lobby->find_member(me) == nullptr)
+    {
+        return false;
+    }
+    // A friend is the only thing an invite can be sent to, which is Steam's own rule
+    // and the one that gives the friends list a reason to exist.
+    std::string friend_name;
+    if (invitee == 0 || !session.profile().find_friend(invitee, friend_name))
+    {
+        return false;
+    }
+    if (lobby->find_member(invitee) != nullptr)
+    {
+        // Already in the room: there is nothing left to accept, and Steam treats an
+        // invite to somebody standing there as one that went nowhere.
+        return false;
+    }
+    notifications.emplace_back(invitee,
+                               lobby_invite_payload(me, lobby->id, session.profile().app_id));
+    // The acceptance is this harness's stand-in for the friend clicking the toast: the
+    // join request carries the command line the friend's own parser understands, and a
+    // friend with no game running simply never hears either of them, because the server
+    // queues a notification only for a session that is live.
+    if (then_join)
+    {
+        notifications.emplace_back(invitee, game_join_request_payload(me, lobby->id));
+    }
+    return true;
 }
 
 const LobbyMember* LobbyWorld::find_member_anywhere(std::uint64_t steam_id) const noexcept
@@ -1043,70 +1079,10 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
 
     if (call == kInviteUserToLobby)
     {
-        // An invite comes from inside the room it is for: a call from a game standing nowhere
-        // has no room to name and no member to attribute the invite to, so it is declined the
-        // way every other call about a room this game is not in is.
-        Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
-        const std::uint64_t invitee = id_member(args, "steamIDInvitee");
-        if (lobby == nullptr || lobby->find_member(me) == nullptr)
-        {
-            out = from_lobby(Json(false));
-            return true;
-        }
-        // A friend is the only thing an invite can be sent to, which is Steam's own rule and
-        // the one that gives the friends list a reason to exist. Anything else is a game asking
-        // to invite somebody it has no claim on.
-        std::string friend_name;
-        if (invitee == 0 || !session.profile().find_friend(invitee, friend_name))
-        {
-            out = from_lobby(Json(false));
-            return true;
-        }
-        if (lobby->find_member(invitee) != nullptr)
-        {
-            // Already in the room: there is nothing left to accept, and Steam treats an invite
-            // to somebody standing there as one that went nowhere.
-            out = from_lobby(Json(false));
-            return true;
-        }
-        notifications.emplace_back(invitee,
-                                   lobby_invite_payload(me, lobby->id, session.profile().app_id));
-        out = from_lobby(Json(true));
-        return true;
-    }
-
-    if (call == kActivateGameOverlayInviteDialog)
-    {
-        // This is the route a game actually takes, and the one Spacewar's Invite Friend item uses:
-        // it hands Steam a room and no target at all, because the overlay is what picks the friend.
-        // There is no overlay here, so this stands in for it and invites every friend of this game.
-        // A friend with no game running simply never hears about it, because the server queues a
-        // notification only for a session that is live.
-        //
-        // Accepting happens in Steam's UI too, and there is no UI here, so the acceptance is the
-        // next notification: the invite, then the join request that carries the command line the
-        // friend's own parser understands. That pair is the whole invite flow from the other side
-        // of the wire, and it is what lets an invite be tested with nobody at the other keyboard.
-        Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
-        if (lobby == nullptr || lobby->find_member(me) == nullptr)
-        {
-            out = from_lobby(Json(false));
-            return true;
-        }
-        for (const Friend& friend_entry : session.profile().friends)
-        {
-            if (friend_entry.steam_id == 0 ||
-                lobby->find_member(friend_entry.steam_id) != nullptr)
-            {
-                continue; // nobody, or already standing in the room
-            }
-            notifications.emplace_back(
-                friend_entry.steam_id,
-                lobby_invite_payload(me, lobby->id, session.profile().app_id));
-            notifications.emplace_back(friend_entry.steam_id,
-                                       game_join_request_payload(me, lobby->id));
-        }
-        out = from_lobby(Json(true));
+        // The invite path a game names a target on. The overlay's friend picker reaches
+        // the same method, so the two cannot disagree about who may be invited.
+        out = from_lobby(Json(invite_friend(session, id_member(args, "steamIDLobby"),
+                                            id_member(args, "steamIDInvitee"), notifications)));
         return true;
     }
 

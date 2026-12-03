@@ -74,6 +74,11 @@ class Profile
     std::string ui_language = "english";
     std::string install_path = "C:\\Program Files (x86)\\Steam";
     std::int64_t build_id = 1;
+    // Whether this game is told Steam's overlay exists. Real Steam answers from the
+    // client's own setting, and a profile is where this run's version of that lives:
+    // a game that checks IsOverlayEnabled before drawing its own menu should be able
+    // to be told no without scripting the call.
+    bool overlay_enabled = true;
 
     std::vector<std::pair<std::string, std::int64_t>> stats;
     std::vector<Achievement> achievements;
@@ -106,6 +111,50 @@ class Profile
     // handler goes. A `noexcept` boundary that returns to a *game* is a different thing and
     // stays one; see the exception-escape note in .clang-tidy.
     bool find_friend(std::uint64_t friend_id, std::string& out) const;
+};
+
+// What the Steam overlay is doing for one game.
+//
+// Real Steam keeps this on the other side of a process boundary and a game only
+// sees it through calls and one callback. The harness needs it visible as well,
+// so a live view can draw the overlay the game asked for: the dialog, the page,
+// the store entry, and the user it was asked for. `active` is the state the game
+// is told about through GameOverlayActivated_t rather than a switch this side
+// flips on its own.
+struct OverlayState
+{
+    bool enabled = true;          // IsOverlayEnabled, from the profile's own answer
+    bool active = false;          // GameOverlayActivated_t's m_bActive
+    std::string dialog;           // ActivateGameOverlay*'s pchDialog, or "invite"
+    std::string url;              // ActivateGameOverlayToWebPage's pchURL
+    std::string connect_string;   // ActivateGameOverlayInviteDialogConnectString's string
+    std::uint64_t user = 0;       // ActivateGameOverlayToUser's target
+    std::uint64_t lobby = 0;      // ActivateGameOverlayInviteDialog's room
+    std::uint32_t store_app = 0;  // ActivateGameOverlayToStore's app id
+    std::uint32_t store_flag = 0; // ...and its EOverlayToStoreFlag
+    std::uint32_t web_mode = 0;   // ActivateGameOverlayToWebPage's mode
+    // What SetOverlayNotificationPosition and SetOverlayNotificationInset were told.
+    // Steam's default is bottom-right, which is k_EPositionBottomRight (3), with no
+    // inset; the values are kept rather than used, because nothing here draws a toast.
+    std::int32_t notification_position = 3;
+    std::int32_t inset_horizontal = 0;
+    std::int32_t inset_vertical = 0;
+    // RegisterProtocolInOverlayBrowser's protocols, in the order a game registered them.
+    std::vector<std::string> protocols;
+
+    // Every Activate* clears the context the previous one left, because the overlay a
+    // game asks for is the page it asked for: a store entry does not keep the URL of
+    // the last browser page, and a dialog does not keep the last user it named.
+    void clear_context() noexcept
+    {
+        url.clear();
+        connect_string.clear();
+        user = 0;
+        lobby = 0;
+        store_app = 0;
+        store_flag = 0;
+        web_mode = 0;
+    }
 };
 
 // What one call resolved to, and which rule resolved it.
@@ -149,6 +198,15 @@ class Session
     Profile& profile() noexcept { return _profile; }
     const Profile& profile() const noexcept { return _profile; }
 
+    OverlayState& overlay() noexcept { return _overlay; }
+    const OverlayState& overlay() const noexcept { return _overlay; }
+
+    // The one callback an overlay change posts. `user_initiated` is what tells a
+    // game whether the player pressed Shift+Tab or the game asked for the page;
+    // that is the difference Steam draws between the two, and m_nAppID is this
+    // session's own id, because the overlay a game hears about is its own.
+    Json overlay_activated_event(bool active, bool user_initiated) const;
+
     // What this session has changed, as opposed to what it was told: a game that
     // writes a stat or unlocks an achievement is worth seeing in a transcript.
     const std::vector<std::pair<std::string, std::int64_t>>& stats_written() const noexcept
@@ -188,6 +246,7 @@ class Session
     std::string _exe;
     std::string _arch;
     Profile _profile;
+    OverlayState _overlay;
     // Where that profile's writes are kept, or null when this run has no state file.
     Store* _store = nullptr;
     std::chrono::system_clock::time_point _started;

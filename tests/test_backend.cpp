@@ -434,13 +434,27 @@ void test_invites()
           !steammock::as_bool(stranger.ret) && told.empty());
 
     // The route a game actually takes, and the one Spacewar's Invite Friend item uses: the room and
-    // no target at all, because the overlay is what picks the friend. This stands in for the
-    // overlay, and then for the click that accepts, because there is no UI here to click.
+    // no target at all, because the overlay is what picks the friend. The call opens the dialog
+    // and names the room; it does not invite anybody on its own.
     Json dialog = Json::object();
     dialog["steamIDLobby"] = Json(static_cast<std::int64_t>(room));
+    told.clear();
     const Answer opened =
-        ask(host, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", dialog);
-    check("the overlay invites the friend the game has", opened.answered && told.size() == 2u);
+        host.handle("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", dialog);
+    check("the overlay dialog opens on the room the game named",
+          opened.answered && host.overlay().active && host.overlay().dialog == "invite" &&
+              host.overlay().lobby == room);
+    check("opening it invites nobody by itself", told.empty());
+    check("and the game is told the overlay activated",
+          opened.events.is_array() && opened.events.size() == 1u &&
+              steammock::as_string(*steammock::json_member(opened.events[0], "event")) ==
+                  "GameOverlayActivated_t");
+
+    // The click that picks a friend, which in a real run happens in the overlay. It sends the
+    // invite and then the join request that stands in for the friend accepting it.
+    told.clear();
+    check("the overlay can invite the friend the game has",
+          world.invite_friend(host, room, kGuestId, told, true));
     check("both go to that friend",
           told.size() == 2u && told[0].first == kGuestId && told[1].first == kGuestId);
     check("the invite comes first",
@@ -464,8 +478,109 @@ void test_invites()
           !steammock::as_bool(already_in.ret) && told.empty());
 
     // An overlay opened on a friend already standing in the room tells nobody anything.
-    ask(host, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", dialog);
-    check("nor is a friend already in the room invited again by the overlay", told.empty());
+    told.clear();
+    host.handle("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", dialog);
+    check("nor is a friend already in the room invited again by the overlay",
+          !world.invite_friend(host, room, kGuestId, told, true) && told.empty());
+}
+
+void test_overlay()
+{
+    std::printf("[:] overlay\n");
+
+    Session session = make_session();
+    const Json no_args = Json::object();
+
+    check("the overlay is enabled by default",
+          steammock::as_bool(
+              session.handle("SteamAPI_ISteamUtils_IsOverlayEnabled", no_args).ret));
+    check("the stub has no present hook to feed",
+          !steammock::as_bool(
+              session.handle("SteamAPI_ISteamUtils_BOverlayNeedsPresent", no_args).ret));
+
+    Json position = Json::object();
+    position["eNotificationPosition"] = Json(1);
+    session.handle("SteamAPI_ISteamUtils_SetOverlayNotificationPosition", position);
+    check("a notification position is kept", session.overlay().notification_position == 1);
+    position["eNotificationPosition"] = Json(9);
+    session.handle("SteamAPI_ISteamUtils_SetOverlayNotificationPosition", position);
+    check("a position that is not one is ignored", session.overlay().notification_position == 1);
+
+    Json inset = Json::object();
+    inset["nHorizontalInset"] = Json(12);
+    inset["nVerticalInset"] = Json(-4);
+    session.handle("SteamAPI_ISteamUtils_SetOverlayNotificationInset", inset);
+    check("the inset is kept",
+          session.overlay().inset_horizontal == 12 && session.overlay().inset_vertical == -4);
+
+    Json dialog = Json::object();
+    dialog["pchDialog"] = Json("achievements");
+    const Answer opened = session.handle("SteamAPI_ISteamFriends_ActivateGameOverlay", dialog);
+    check("opening the overlay is answered", opened.answered);
+    check("the page it asked for is the page it gets",
+          session.overlay().active && session.overlay().dialog == "achievements");
+    check("the game is told the overlay activated",
+          opened.events.is_array() && opened.events.size() == 1u &&
+              steammock::as_string(*steammock::json_member(opened.events[0], "event")) ==
+                  "GameOverlayActivated_t");
+    const Json* fields = opened.events.is_array() && opened.events.size() == 1u
+                             ? steammock::json_member(opened.events[0], "in")
+                             : nullptr;
+    check("with the state and the app id a game reads",
+          fields != nullptr &&
+              steammock::as_int64(*steammock::json_member(*fields, "m_bActive")) == 1 &&
+              steammock::as_int64(*steammock::json_member(*fields, "m_nAppID")) ==
+                  session.profile().app_id);
+
+    const Answer again = session.handle("SteamAPI_ISteamFriends_ActivateGameOverlay", dialog);
+    check("a page change while it is open is not a second activation",
+          again.answered && (!again.events.is_array() || again.events.empty()));
+
+    Json web = Json::object();
+    web["pchURL"] = Json("https://example.test/overlay");
+    web["eMode"] = Json(1);
+    session.handle("SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage", web);
+    check("a web page keeps its URL and mode",
+          session.overlay().url == "https://example.test/overlay" &&
+              session.overlay().web_mode == 1u);
+
+    Json store = Json::object();
+    store["nAppID"] = Json(480);
+    store["eFlag"] = Json(2);
+    session.handle("SteamAPI_ISteamFriends_ActivateGameOverlayToStore", store);
+    check("a store page keeps the app and the flag",
+          session.overlay().store_app == 480u && session.overlay().store_flag == 2u);
+
+    Json protocol = Json::object();
+    protocol["pchProtocol"] = Json("steammock");
+    check("a protocol is registered",
+          steammock::as_bool(
+              session.handle("SteamAPI_ISteamFriends_RegisterProtocolInOverlayBrowser", protocol)
+                  .ret));
+    check("...and remembered", session.overlay().protocols.size() == 1u &&
+                                   session.overlay().protocols[0] == "steammock");
+
+    const Json closed = session.overlay_activated_event(false, true);
+    const Json* closed_fields = steammock::json_member(closed, "in");
+    check("a deactivation says the player closed it",
+          steammock::as_string(*steammock::json_member(closed, "event")) ==
+                  "GameOverlayActivated_t" &&
+              closed_fields != nullptr &&
+              steammock::as_int64(*steammock::json_member(*closed_fields, "m_bActive")) == 0 &&
+              steammock::as_bool(*steammock::json_member(*closed_fields, "m_bUserInitiated")));
+
+    // A game that is told the overlay does not exist does not get one, whatever it asks.
+    Json scenario = Json::object();
+    scenario["overlay_enabled"] = Json(false);
+    Profile without = Profile::from_json("without", scenario);
+    Json hello = Json::object();
+    hello["exe"] = Json("game.exe");
+    hello["pid"] = Json(99);
+    Session off("off", hello, without);
+    const Answer refused =
+        off.handle("SteamAPI_ISteamFriends_ActivateGameOverlay", dialog);
+    check("a disabled overlay is not opened",
+          refused.answered && !off.overlay().active && !refused.events.is_array());
 }
 
 void test_stats()
@@ -2001,6 +2116,7 @@ int run()
     test_identity();
     test_friends();
     test_invites();
+    test_overlay();
     test_stats();
     test_achievements();
     test_describe();

@@ -278,7 +278,7 @@ they want to know why. Per interface, and derived from this tree rather than fro
 | `ISteamRemoteStorage` | declined | nobody | 4 |
 | `ISteamHTMLSurface` | declined | nobody | 4 |
 | `ISteamUGC` | declined | nobody | 2 |
-| `ISteamUtils` | session | the session, with the overlay flag scripted | 2 |
+| `ISteamUtils` | session | the session: overlay availability and notification placement, the app id and language | 2 |
 | `ISteamApps` | session | the session: the app id, its language, its build id | never asked |
 | `SteamAPI_*` top level | stub, scripted | the stub's own entry points, and the scenario's answers for `Init` and its neighbours | 17,196 |
 
@@ -296,6 +296,30 @@ numbers.
 Both slots of a stats call are answered, and a stat here is an integer, which is the only type the
 scenario and the state file both hold. A write through the float overload therefore lands as the whole
 part of the number, and reads back the same through either slot.
+
+### The overlay
+
+Steam's overlay belongs to the client rather than the game: a game asks for a page to be shown, is
+told when the overlay opens or closes, and everything drawn inside it is the client's. This harness
+has no way into a game's frame, so what is modelled is the part a game can observe, and the live view
+draws the page where Steam's client would:
+
+* `ISteamUtils::IsOverlayEnabled` answers the profile's `overlay_enabled`, true unless a scenario says
+  otherwise; `BOverlayNeedsPresent` answers false, because there is no present hook to feed.
+* `SetOverlayNotificationPosition` and `SetOverlayNotificationInset` keep what they are told. The four
+  positions are Steam's own, and a value that is not one of them leaves the last valid one in force.
+* Every `ActivateGameOverlay*` call records the page it was asked for and posts
+  `GameOverlayActivated_t` (`m_bActive`, `m_bUserInitiated`, `m_nAppID`) - but only when the overlay
+  was not already open. A web page keeps its URL and mode, a store entry its app id and flag, a user
+  dialog its target; `RegisterProtocolInOverlayBrowser` keeps the protocol and answers true.
+* `ActivateGameOverlayInviteDialog` opens the friends page with the room named. It does not invite
+  everybody the game knows: the live view's friends list is where one friend is picked, and that pick
+  reaches `LobbyWorld::invite_friend`, the same rule `InviteUserToLobby` uses. The harness still
+  stands in for the friend accepting, because there is no second Steam client to click the toast, so
+  the pick sends the invite and then the join request a real acceptance would.
+* Shift+Tab toggles the overlay for the selected game, and closing it posts the same
+  `GameOverlayActivated_t` with `m_bActive` false and `m_bUserInitiated` true. The callbacks travel
+  on the game's next reply, the same way a lobby notification does.
 
 ### What nobody answers yet
 

@@ -138,9 +138,22 @@ class LobbyWorld
     bool answer(const Session& session, const std::string& call, const Json& args, Answer& out,
                 std::vector<std::pair<std::uint64_t, Json>>& notifications);
 
+    // Sends one invite, followed by the join request that stands in for the friend
+    // accepting it. The overlay's friend picker and InviteUserToLobby both come through
+    // here, so the two cannot drift. False when the room is not one this game is in, the
+    // target is not a friend, or the target is already standing in the room - which is
+    // Steam declining the same three things.
+    bool invite_friend(const Session& session, std::uint64_t lobby_id, std::uint64_t invitee,
+                       std::vector<std::pair<std::uint64_t, Json>>& notifications,
+                       bool then_join = false);
+
+    // The room behind an id, for a viewer that needs to draw it - the live view's
+    // overlay, which asks whether a friend already has a seat before offering to send
+    // an invite. Null for a room this run has never seen.
+    const Lobby* find_lobby(std::uint64_t id) const noexcept;
+
   private:
     Lobby* find_lobby(std::uint64_t id) noexcept;
-    const Lobby* find_lobby(std::uint64_t id) const noexcept;
     const LobbyMember* find_member_anywhere(std::uint64_t steam_id) const noexcept;
 
     // The name this run knows for a player, whoever they are and whether or not they are

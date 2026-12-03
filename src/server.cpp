@@ -501,6 +501,21 @@ std::vector<SessionSnapshot> Server::sessions() const
         snapshot.profile = session->profile().name;
         snapshot.stats = session->profile().stats;
         snapshot.achievements = session->profile().achievements;
+        snapshot.overlay = session->overlay();
+        snapshot.friends.clear();
+        snapshot.friends.reserve(session->profile().friends.size());
+        const Lobby* room =
+            snapshot.overlay.lobby != 0 ? _world.find_lobby(snapshot.overlay.lobby) : nullptr;
+        for (const Friend& friend_entry : session->profile().friends)
+        {
+            FriendSnapshot friend_snapshot;
+            friend_snapshot.steam_id = friend_entry.steam_id;
+            friend_snapshot.persona_name = friend_entry.persona_name;
+            friend_snapshot.profile = friend_entry.profile;
+            friend_snapshot.in_lobby =
+                room != nullptr && room->find_member(friend_entry.steam_id) != nullptr;
+            snapshot.friends.push_back(std::move(friend_snapshot));
+        }
         snapshot.connected_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                             session->started().time_since_epoch())
                                             .count();
@@ -509,6 +524,84 @@ std::vector<SessionSnapshot> Server::sessions() const
         snapshots.push_back(std::move(snapshot));
     }
     return snapshots;
+}
+
+Session* Server::find_session(const std::string& id) noexcept
+{
+    for (const std::unique_ptr<Session>& session : _sessions)
+    {
+        if (session->id() == id)
+        {
+            return session.get();
+        }
+    }
+    return nullptr;
+}
+
+void Server::set_overlay_active(const std::string& session_id, bool active, bool user_initiated)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return;
+    }
+    OverlayState& overlay = session->overlay();
+    if (overlay.active == active || (active && !overlay.enabled))
+    {
+        return;
+    }
+    overlay.active = active;
+    // Whatever the game was told it should hear next: the same inbox a lobby
+    // notification waits in, and the same reply it rides back on.
+    _inbox[session->id()].push_back(session->overlay_activated_event(active, user_initiated));
+}
+
+void Server::open_overlay(const std::string& session_id, const std::string& dialog)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return;
+    }
+    OverlayState& overlay = session->overlay();
+    overlay.clear_context();
+    overlay.dialog = dialog.empty() ? "friends" : dialog;
+    if (!overlay.enabled || overlay.active)
+    {
+        return;
+    }
+    overlay.active = true;
+    // Shift+Tab is the player's own gesture, which is what m_bUserInitiated says.
+    _inbox[session->id()].push_back(session->overlay_activated_event(true, true));
+}
+
+bool Server::invite_from_overlay(const std::string& session_id, std::uint64_t friend_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return false;
+    }
+    std::vector<std::pair<std::uint64_t, Json>> notifications;
+    if (!_world.invite_friend(*session, session->overlay().lobby, friend_id, notifications,
+                              true))
+    {
+        return false;
+    }
+    for (const auto& notification : notifications)
+    {
+        for (const std::unique_ptr<Session>& other : _sessions)
+        {
+            if (other->connected() && other->profile().steam_id == notification.first)
+            {
+                _inbox[other->id()].push_back(notification.second);
+            }
+        }
+    }
+    return true;
 }
 
 std::vector<CallRecord> Server::records() const
