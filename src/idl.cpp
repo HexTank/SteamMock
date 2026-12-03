@@ -209,10 +209,28 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
 {
     const bool returns_void = call.returns == "void";
 
+    // `result` is the natural name for what a trampoline returns, and some SDK
+    // calls name an out parameter exactly that (`GetLocalPingLocation` does), so
+    // the local moves along until the declaration is the only thing with it.
+    std::string result_name = "result";
+    for (;;)
+    {
+        bool taken = false;
+        for (const IdlParam& param : call.params)
+        {
+            taken = taken || param.name == result_name;
+        }
+        if (!taken)
+        {
+            break;
+        }
+        result_name += "_";
+    }
+
     if (!returns_void)
     {
-        out.push_back(std::string("    ") + find_type(call.returns)->cpp +
-                      " result = " + find_type(call.returns)->return_default + ";");
+        out.push_back(std::string("    ") + find_type(call.returns)->cpp + " " + result_name +
+                      " = " + find_type(call.returns)->return_default + ";");
     }
     out.push_back("    try {");
 
@@ -256,12 +274,12 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
         // for a game that polls - Spacewar's own loop asked 26,228 times in
         // fourteen seconds - so the call reaches the backend from the initialiser
         // inside, once, and nowhere else.
-        out.push_back(std::string("        result = steammock::context_init(") +
+        out.push_back(std::string("        ") + result_name + " = steammock::context_init(" +
                       call.params[0].name + ", \"" + call.name + "\");");
         out.push_back("    } catch (...) {");
         out.push_back("        // Never let an exception cross into the game.");
         out.push_back("    }");
-        out.push_back("    return result;");
+        out.push_back("    return " + result_name + ";");
         return;
     }
 
@@ -325,7 +343,8 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
         if (!returns_void)
         {
             out.push_back(
-                "            result = " + std::string(find_type(call.returns)->reply_expr) + ";");
+                "            " + result_name + " = " +
+                std::string(find_type(call.returns)->reply_expr) + ";");
         }
         out.push_back("        }");
     }
@@ -335,7 +354,7 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
         // asked of the backend first, because a scenario may want to name the
         // object or to answer for a version string we have no layout for; the
         // lazy accessor is answered here, and tells the backend when it does.
-        out.push_back("        if (result == nullptr) {");
+        out.push_back("        if (" + result_name + " == nullptr) {");
         if (call.fallback == "interface")
         {
             // The user handle this interface is asked for under, when the call names
@@ -349,13 +368,15 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
                     fallback_user = param.name;
                 }
             }
-            out.push_back(std::string("            result = steammock::interface_object(") +
-                          call.fallback_param + ", " + fallback_user + ");");
+            out.push_back(std::string("            ") + result_name +
+                          " = steammock::interface_object(" + call.fallback_param + ", " +
+                          fallback_user + ");");
         }
         else
         {
-            out.push_back(std::string("            result = steammock::context_init(") +
-                          call.params[0].name + ", \"" + call.name + "\");");
+            out.push_back(std::string("            ") + result_name +
+                          " = steammock::context_init(" + call.params[0].name + ", \"" +
+                          call.name + "\");");
         }
         out.push_back("        }");
     }
@@ -364,7 +385,7 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
     out.push_back("    }");
     if (!returns_void)
     {
-        out.push_back("    return result;");
+        out.push_back("    return " + result_name + ";");
     }
 }
 
