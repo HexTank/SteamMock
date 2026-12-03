@@ -1357,16 +1357,16 @@ class Builder:
 
 
 def _flatten_members(sdk: Sdk, mapper: Mapper, aggregate: Aggregate) -> List[Tuple[Ty, str]]:
-    """A structure's members, with an anonymous union laid out as its largest.
+    """A structure's members, with a union laid out as its largest arm.
 
     `SteamIPAddress_t` is a union with three views of the same sixteen bytes, and
-    a union that is not named has no name of its own in a declaration; the file
+    a union has no name of its own in a declaration - named or not; the file
     records the largest member (ties going to the first written), which is what
     makes its size right.
     """
     members: List[Tuple[Ty, str]] = []
     for ty, name in aggregate.members:
-        nested = _anonymous_of(sdk, aggregate, ty) if not name else None
+        nested = _anonymous_of(sdk, aggregate, ty)
         if nested is not None:
             best: Optional[Tuple[Ty, str]] = None
             best_size = -1
@@ -1385,10 +1385,21 @@ def _flatten_members(sdk: Sdk, mapper: Mapper, aggregate: Aggregate) -> List[Tup
 
 
 def _anonymous_of(sdk: Sdk, aggregate: Aggregate, ty: Ty) -> Optional[Aggregate]:
-    """The nested aggregate a member with no name of its own declares."""
+    """The nested aggregate a member declares: an unnamed one, or a named union.
+
+    `SteamIPAddress_t` writes its union as `union x { ... } x;`, so the member is
+    a named union rather than an unnamed one. Either way a declaration of the
+    file's kind cannot give a union a name to lay out, and the largest arm is what
+    the file records.
+    """
     del sdk
-    if ty.form == "named" and ty.name.startswith("AnonymousName"):
+    if ty.form != "named":
+        return None
+    if ty.name.startswith("AnonymousName"):
         return aggregate.aggregates[0] if aggregate.aggregates else None
+    for inner in aggregate.aggregates:
+        if inner.is_union and inner.name == ty.name:
+            return inner
     return None
 
 
@@ -2072,10 +2083,13 @@ extern "C" typedef void ( *SteamAPIWarningMessageHook_t )( int, const char * );
 enum ESteamIPType { k_ESteamIPTypeIPv4 = 0 };
 struct SteamIPAddress_t
 {
-    union {
+    // Named, because that is how the SDK writes it: `union x { ... } x;`. The
+    // file records one arm either way, and this is the shape the reader has to
+    // measure rather than the unnamed one.
+    union x {
         uint32 m_unIPv4;
         unsigned char m_rgubIPv6[16];
-    };
+    } x;
     ESteamIPType m_eType;
 };
 #endif
