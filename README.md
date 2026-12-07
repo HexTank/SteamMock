@@ -94,10 +94,14 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
   is, and Shift+Tab acts on whichever game has focus - two clients run two overlays, each over its
   own window. It opens the page the game asked Steam for - friends, achievements, stats, a web or
   store page, or an invite dialog - and Shift+Tab or **Close** closes it. The friends list sends one
-  invite when a friend is picked, instead of inviting everybody a game has; the game is told the
-  overlay activated and deactivated through `GameOverlayActivated_t`.
+  invite when a friend is picked, instead of inviting everybody a game has. That invite waits on
+  the target: its overlay pops open over it with **Accept** and **Decline**, and accepting sends the
+  join request a real client would so the game joins through its own parser. The live view's
+  **Game state** panel sends the same invitation from the room that game is standing in. The game
+  is told the overlay activated and deactivated through `GameOverlayActivated_t`.
 * **Game state.** Who the game thinks it is talking to: app id, Steam id, persona, language, and the
-  stats and achievements it has been told about.
+  stats and achievements it has been told about. When the game is in a lobby, this is also where the
+  live view invites another identity from the run into it.
 
 ## Where to read more
 

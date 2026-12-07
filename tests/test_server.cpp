@@ -254,6 +254,126 @@ void test_what_the_server_saw()
           server.summary().find("3 call(s)") != std::string::npos);
 }
 
+// An invite from the UI waits on the target instead of joining it, and the target's
+// answer is what sends the join request a real client would. This is the whole path the
+// live view and the overlay use: the first half names a room, the second half is the
+// click, and the game is told on the next call it makes.
+void test_an_invite_waits_for_its_target()
+{
+    std::printf("[:] an invite waits for its target, and accepting tells the game\n");
+
+    constexpr std::uint64_t kHostId = 76561198000000001ull;
+    constexpr std::uint64_t kGuestId = 76561198000000002ull;
+    const char* scenario_text =
+        "{\"profiles\":{"
+        "\"host\":{\"app_id\":480,\"steam_id\":76561198000000001,\"persona_name\":\"Host\","
+        "\"friends\":[\"guest\"]},"
+        "\"guest\":{\"app_id\":480,\"steam_id\":76561198000000002,\"persona_name\":\"Guest\","
+        "\"friends\":[\"host\"]}}}";
+
+    Json scenario;
+    if (!steammock::parse(scenario_text, scenario))
+    {
+        check("the invite scenario parses", false);
+        return;
+    }
+
+    steammock::ServerOptions options;
+    options.port = 0;
+    options.log_level = steammock::LogLevel::error;
+    steammock::Server server(steammock::Dispatcher(scenario), options);
+
+    std::string error;
+    if (!server.start(error))
+    {
+        check("the invite server binds a free port", false);
+        std::printf("        %s\n", error.c_str());
+        return;
+    }
+
+    steammock::TcpTransport host_client;
+    steammock::TcpTransport guest_client;
+    Json reply;
+    check("the inviter connects", host_client.connect("127.0.0.1", server.port()) &&
+                                      exchange(host_client, hello_message("host"), reply));
+    const Json* host_session_value = steammock::json_member(reply, "session");
+    const std::string host_session =
+        host_session_value != nullptr && host_session_value->is_string()
+            ? steammock::as_string(*host_session_value)
+            : std::string();
+    check("the target connects", guest_client.connect("127.0.0.1", server.port()) &&
+                                     exchange(guest_client, hello_message("guest"), reply));
+    const Json* guest_session_value = steammock::json_member(reply, "session");
+    const std::string guest_session =
+        guest_session_value != nullptr && guest_session_value->is_string()
+            ? steammock::as_string(*guest_session_value)
+            : std::string();
+    check("both sessions are live",
+          !host_session.empty() && !guest_session.empty() &&
+              wait_until([&server]
+                         { return server.sessions().size() == 2u; }, 5.0));
+
+    Json create = call_message("SteamAPI_ISteamMatchmaking_CreateLobby", 1);
+    create["args"]["eLobbyType"] = Json(2);
+    create["args"]["cMaxMembers"] = Json(4);
+    check("the inviter makes a room", exchange(host_client, create, reply));
+
+    auto snapshot_of = [&server](const std::string& id)
+    {
+        for (const steammock::SessionSnapshot& snapshot : server.sessions())
+        {
+            if (snapshot.id == id)
+            {
+                return snapshot;
+            }
+        }
+        return steammock::SessionSnapshot{};
+    };
+
+    const steammock::SessionSnapshot host_snapshot = snapshot_of(host_session);
+    check("the snapshot names the inviter's identity", host_snapshot.steam_id == kHostId);
+    check("and the room it made", host_snapshot.lobby != 0);
+
+    check("the live view can invite the other game",
+          server.invite_to_current_lobby(host_session, kGuestId));
+    const steammock::SessionSnapshot invited = snapshot_of(guest_session);
+    check("the target has a card waiting",
+          invited.invites.size() == 1u && invited.invites[0].inviter == kHostId &&
+              invited.invites[0].lobby == host_snapshot.lobby);
+    check("and the inviter keeps its own state", snapshot_of(host_session).invites.empty());
+
+    check("accepting the card is the target's answer",
+          server.accept_invite(guest_session, host_snapshot.lobby));
+    check("the card is gone", snapshot_of(guest_session).invites.empty());
+
+    // The target was told the invite when it was sent and the join request when the card
+    // was answered; its next call is what carries both.
+    check("the target's next call is answered",
+          exchange(guest_client, call_message("SteamAPI_Shutdown", 2), reply));
+    const Json* events = steammock::json_member(reply, "events");
+    bool saw_invite = false;
+    bool saw_join_request = false;
+    if (events != nullptr && events->is_array())
+    {
+        for (const Json& event : *events)
+        {
+            const Json* name = steammock::json_member(event, "event");
+            if (name == nullptr || !name->is_string())
+            {
+                continue;
+            }
+            saw_invite = saw_invite || steammock::as_string(*name) == "LobbyInvite_t";
+            saw_join_request =
+                saw_join_request || steammock::as_string(*name) == "GameRichPresenceJoinRequested_t";
+        }
+    }
+    check("the game hears the invite and then its acceptance", saw_invite && saw_join_request);
+
+    guest_client.close();
+    host_client.close();
+    server.stop();
+}
+
 // Four threads stopping at once, which is what stop() used to be unable to survive:
 // `_stopping` is set before the work begins, so a second caller used to arrive at a
 // guard that was already true, skip it, and close the same sockets and join the same
@@ -1179,6 +1299,7 @@ int run()
 {
     std::printf("[+] SteamMock server tests\n\n");
     test_what_the_server_saw();
+    test_an_invite_waits_for_its_target();
     test_four_threads_stop_at_once();
     test_a_run_is_not_restartable();
     test_a_live_override_speaks_first();

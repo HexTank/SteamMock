@@ -39,28 +39,40 @@ ImGuiContext* context_of(GLFWwindow* window)
     return static_cast<ImGuiContext*>(glfwGetWindowUserPointer(window));
 }
 
+// Each callback runs with its own overlay's context current, and puts back whatever
+// context was current before it. Leaving the overlay's context in place would let the
+// next frame start in it: the live view would draw into a 420x200 overlay instead of
+// its own window, and the overlay would start a second frame without ending the first.
 void overlay_mouse_button(GLFWwindow* window, int button, int action, int mods)
 {
+    ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(context_of(window));
     ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
+    ImGui::SetCurrentContext(previous);
 }
 
 void overlay_cursor_pos(GLFWwindow* window, double x, double y)
 {
+    ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(context_of(window));
     ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+    ImGui::SetCurrentContext(previous);
 }
 
 void overlay_scroll(GLFWwindow* window, double x, double y)
 {
+    ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(context_of(window));
     ImGui_ImplGlfw_ScrollCallback(window, x, y);
+    ImGui::SetCurrentContext(previous);
 }
 
 void overlay_cursor_enter(GLFWwindow* window, int entered)
 {
+    ImGuiContext* previous = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(context_of(window));
     ImGui_ImplGlfw_CursorEnterCallback(window, entered);
+    ImGui::SetCurrentContext(previous);
 }
 
 // The largest visible, unowned top-level window of a process: the game's own
@@ -163,13 +175,54 @@ void draw_friends(const SessionSnapshot& game, Server& server, std::string& note
             if (ImGui::Button(friend_entry.in_lobby ? "in lobby" : "Invite"))
             {
                 note = server.invite_from_overlay(game.id, friend_entry.steam_id)
-                           ? "invited " + friend_entry.persona_name
+                           ? "invitation sent to " + friend_entry.persona_name
                            : "could not invite " + friend_entry.persona_name;
             }
             ImGui::EndDisabled();
             ImGui::PopID();
         }
         ImGui::EndTable();
+    }
+}
+
+// What the target sees when somebody invites it: a card over the game with the inviter,
+// the room, and the two answers. Accepting posts the join request a real client sends
+// when the toast is clicked; declining only takes the card away. The window this draws
+// into exists even when the overlay itself is closed, which is why an invite pops the
+// target's overlay open over its frame.
+void draw_invites(const SessionSnapshot& game, Server& server, std::string& note)
+{
+    for (const PendingInvite& invite : game.invites)
+    {
+        const std::string title = "Steam invite##" + std::to_string(invite.inviter) + ":" +
+                                  std::to_string(invite.lobby);
+        const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+        ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_AlwaysAutoResize |
+                                       ImGuiWindowFlags_NoCollapse |
+                                       ImGuiWindowFlags_NoSavedSettings;
+        if (ImGui::Begin(title.c_str(), nullptr, flags))
+        {
+            ImGui::Text("%s invited you",
+                        invite.inviter_name.empty() ? "A friend" : invite.inviter_name.c_str());
+            ImGui::TextDisabled("Lobby %llu", static_cast<unsigned long long>(invite.lobby));
+            if (!note.empty())
+            {
+                ImGui::TextWrapped("%s", note.c_str());
+            }
+            if (ImGui::Button("Accept", ImVec2(120, 0)))
+            {
+                note = server.accept_invite(game.id, invite.lobby)
+                           ? "joining lobby " + std::to_string(invite.lobby)
+                           : "could not accept the invitation";
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Decline", ImVec2(120, 0)))
+            {
+                server.decline_invite(game.id, invite.lobby);
+            }
+        }
+        ImGui::End();
     }
 }
 
@@ -407,9 +460,23 @@ void OverlayWindows::place(Entry& entry, const SessionSnapshot& game)
         POINT origin{0, 0};
         if (GetClientRect(entry.game_window, &rect) && ClientToScreen(entry.game_window, &origin))
         {
-            const int width = std::max<int>(rect.right - rect.left, 320);
-            const int height = std::max<int>(rect.bottom - rect.top, 240);
-            glfwSetWindowPos(entry.window, origin.x, origin.y);
+            const int client_width = std::max<int>(rect.right - rect.left, 320);
+            const int client_height = std::max<int>(rect.bottom - rect.top, 240);
+            int width = client_width;
+            int height = client_height;
+            int x = origin.x;
+            int y = origin.y;
+            if (!game.overlay.active)
+            {
+                // An invite that popped this window open owns a card, not the game's whole
+                // frame: a small window over the middle leaves the game readable and
+                // clickable around it while the person decides.
+                width = std::min(client_width, 420);
+                height = std::min(client_height, 200);
+                x = origin.x + (client_width - width) / 2;
+                y = origin.y + (client_height - height) / 3;
+            }
+            glfwSetWindowPos(entry.window, x, y);
             glfwSetWindowSize(entry.window, width, height);
         }
         // The overlay is part of the game's frame as far as the reader is
@@ -461,7 +528,11 @@ void OverlayWindows::sync(const std::vector<SessionSnapshot>& games)
     for (auto entry = _entries.begin(); entry != _entries.end();)
     {
         const SessionSnapshot* game = find_game(games, (*entry)->session);
-        if (game == nullptr || !game->overlay.active)
+        // An invite keeps the window alive even when the overlay itself is closed: the
+        // card is what pops over the target, and taking it away closes the window again.
+        // A profile whose overlay is disabled gets neither.
+        if (game == nullptr ||
+            (!game->overlay.enabled || (!game->overlay.active && game->invites.empty())))
         {
             close_window(**entry);
             entry = _entries.erase(entry);
@@ -474,7 +545,7 @@ void OverlayWindows::sync(const std::vector<SessionSnapshot>& games)
 
     for (const SessionSnapshot& game : games)
     {
-        if (!game.overlay.active)
+        if (!game.overlay.enabled || (!game.overlay.active && game.invites.empty()))
         {
             continue;
         }
@@ -530,7 +601,14 @@ void OverlayWindows::render(Server& server, const std::vector<SessionSnapshot>& 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        draw_overlay(*game, server, entry->note);
+        // The page is only drawn when the game asked for the overlay. An invite owns a
+        // window of its own even then, drawn on top so it is visible over whatever page
+        // the game was showing.
+        if (game->overlay.active)
+        {
+            draw_overlay(*game, server, entry->note);
+        }
+        draw_invites(*game, server, entry->note);
         ImGui::Render();
 
         int width = 0;

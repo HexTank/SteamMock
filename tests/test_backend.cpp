@@ -450,28 +450,55 @@ void test_invites()
               steammock::as_string(*steammock::json_member(opened.events[0], "event")) ==
                   "GameOverlayActivated_t");
 
-    // The click that picks a friend, which in a real run happens in the overlay. It sends the
-    // invite and then the join request that stands in for the friend accepting it.
+    // The click that picks a friend, which in a real run happens in the overlay. It sends
+    // the invitation and waits for the friend to accept it.
     told.clear();
     check("the overlay can invite the friend the game has",
-          world.invite_friend(host, room, kGuestId, told, true));
-    check("both go to that friend",
-          told.size() == 2u && told[0].first == kGuestId && told[1].first == kGuestId);
-    check("the invite comes first",
-          !told.empty() && steammock::as_string(*steammock::json_member(told[0].second, "event")) ==
-                               "LobbyInvite_t");
-    check("then the join request, which is the click that accepts",
-          told.size() > 1u && steammock::as_string(*steammock::json_member(
-                                  told[1].second, "event")) == "GameRichPresenceJoinRequested_t");
-    const Json* request = told.size() > 1u ? steammock::json_member(told[1].second, "in") : nullptr;
+          world.invite_friend(host, room, kGuestId, told));
+    check("the friend is told once, and it is the invite",
+          told.size() == 1u && told[0].first == kGuestId &&
+              steammock::as_string(*steammock::json_member(told[0].second, "event")) ==
+                  "LobbyInvite_t");
+    check("the invitation waits for an answer",
+          world.invites_for(kGuestId).size() == 1u &&
+              world.invites_for(kGuestId)[0].inviter == kHostId &&
+              world.invites_for(kGuestId)[0].inviter_name == "Host" &&
+              world.invites_for(kGuestId)[0].lobby == room);
+    check("an invite does not seat the target by itself", world.lobby_of(kGuestId) == 0);
+
+    told.clear();
+    check("declining takes the card away", world.decline_invite(kGuestId, room) &&
+                                               world.invites_for(kGuestId).empty());
+    check("and tells the game nothing", told.empty());
+
+    // Accepting is the click a real client makes on the toast: the join request carries
+    // the command line the friend's own parser understands, and the game joins itself.
+    told.clear();
+    check("a declined invitation can be sent again",
+          world.invite_friend(host, room, kGuestId, told) &&
+              world.invites_for(kGuestId).size() == 1u);
+    told.clear();
+    check("accepting answers with the join request",
+          world.accept_invite(kGuestId, room, told) && told.size() == 1u &&
+              told[0].first == kGuestId &&
+              steammock::as_string(*steammock::json_member(told[0].second, "event")) ==
+                  "GameRichPresenceJoinRequested_t");
+    const Json* request = told.empty() ? nullptr : steammock::json_member(told[0].second, "in");
     check("and it carries the command line the game's own parser reads",
           request != nullptr &&
               steammock::as_string(*steammock::json_member(*request, "m_rgchConnect")) ==
                   std::string("+connect_lobby ") + std::to_string(room));
+    check("accepting takes the card away too", world.invites_for(kGuestId).empty());
 
+    // A game that walks into the room by itself answers the invitation the same way.
+    told.clear();
+    check("a third invitation is sent", world.invite_friend(host, room, kGuestId, told));
     Json join = Json::object();
     join["steamIDLobby"] = Json(static_cast<std::int64_t>(room));
     ask(guest, "SteamAPI_ISteamMatchmaking_JoinLobby", join);
+    check("joining the room takes any invitation to it away",
+          world.invites_for(kGuestId).empty() && world.lobby_of(kGuestId) == room);
+
     const Answer already_in =
         ask(host, "SteamAPI_ISteamMatchmaking_InviteUserToLobby", invitation(room, kGuestId));
     check("and a member is not invited to the room it is standing in",
@@ -481,7 +508,7 @@ void test_invites()
     told.clear();
     host.handle("SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog", dialog);
     check("nor is a friend already in the room invited again by the overlay",
-          !world.invite_friend(host, room, kGuestId, told, true) && told.empty());
+          !world.invite_friend(host, room, kGuestId, told) && told.empty());
 }
 
 void test_overlay()

@@ -499,9 +499,14 @@ std::vector<SessionSnapshot> Server::sessions() const
         snapshot.arch = session->arch();
         snapshot.pid = session->pid();
         snapshot.profile = session->profile().name;
+        snapshot.steam_id = session->profile().steam_id;
+        snapshot.lobby = _world.lobby_of(snapshot.steam_id);
         snapshot.stats = session->profile().stats;
         snapshot.achievements = session->profile().achievements;
         snapshot.overlay = session->overlay();
+        snapshot.invites = session->connected()
+                               ? _world.invites_for(snapshot.steam_id)
+                               : std::vector<PendingInvite>();
         snapshot.friends.clear();
         snapshot.friends.reserve(session->profile().friends.size());
         const Lobby* room =
@@ -586,11 +591,63 @@ bool Server::invite_from_overlay(const std::string& session_id, std::uint64_t fr
         return false;
     }
     std::vector<std::pair<std::uint64_t, Json>> notifications;
-    if (!_world.invite_friend(*session, session->overlay().lobby, friend_id, notifications,
-                              true))
+    if (!_world.invite_friend(*session, session->overlay().lobby, friend_id, notifications))
     {
         return false;
     }
+    deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::invite_to_current_lobby(const std::string& session_id, std::uint64_t invitee)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return false;
+    }
+    std::vector<std::pair<std::uint64_t, Json>> notifications;
+    if (!_world.invite_friend(*session, _world.lobby_of(session->profile().steam_id), invitee,
+                              notifications))
+    {
+        return false;
+    }
+    deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::accept_invite(const std::string& session_id, std::uint64_t lobby)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return false;
+    }
+    std::vector<std::pair<std::uint64_t, Json>> notifications;
+    if (!_world.accept_invite(session->profile().steam_id, lobby, notifications))
+    {
+        return false;
+    }
+    deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::decline_invite(const std::string& session_id, std::uint64_t lobby)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr)
+    {
+        return false;
+    }
+    return _world.decline_invite(session->profile().steam_id, lobby);
+}
+
+void Server::deliver_notifications(
+    const std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
     for (const auto& notification : notifications)
     {
         for (const std::unique_ptr<Session>& other : _sessions)
@@ -601,7 +658,6 @@ bool Server::invite_from_overlay(const std::string& session_id, std::uint64_t fr
             }
         }
     }
-    return true;
 }
 
 std::vector<CallRecord> Server::records() const
@@ -1035,16 +1091,7 @@ std::string Server::handle_call(Session& session, const Json& message)
         // What the other members have to be told: theirs is not the call that did
         // this, so it waits for them and rides back on whatever reply they make
         // next - which is the only way a game ever learns anything.
-        for (const auto& notification : notifications)
-        {
-            for (const auto& other : _sessions)
-            {
-                if (other->connected() && other->profile().steam_id == notification.first)
-                {
-                    _inbox[other->id()].push_back(notification.second);
-                }
-            }
-        }
+        deliver_notifications(notifications);
 
         // ...and whatever this game was told while it was busy, on this reply.
         if (const auto queued = _inbox.find(session.id()); queued != _inbox.end())

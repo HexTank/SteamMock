@@ -829,6 +829,53 @@ class LiveView
         ImGui::Text("%s, pid %lld, %s", game->exe.c_str(), static_cast<long long>(game->pid),
                     game->arch.c_str());
         ImGui::Text("profile '%s'", game->profile.c_str());
+        ImGui::TextDisabled("steam id %llu", static_cast<unsigned long long>(game->steam_id));
+
+        // The invite the live view sends: from the room this game is standing in, to one
+        // of the other live identities. A friend is the only thing the world will address
+        // an invite to, so a row that is not one says why it cannot be picked.
+        if (game->lobby == 0)
+        {
+            ImGui::TextDisabled("Not in a lobby, so there is no room to invite into.");
+        }
+        else
+        {
+            ImGui::Text("Lobby %llu", static_cast<unsigned long long>(game->lobby));
+            if (_server)
+            {
+                for (const SessionSnapshot& other : _games)
+                {
+                    if (other.id == game->id || !other.connected)
+                    {
+                        continue;
+                    }
+                    const bool is_friend =
+                        std::any_of(game->friends.begin(), game->friends.end(),
+                                    [&other](const steammock::FriendSnapshot& friend_entry)
+                                    { return friend_entry.steam_id == other.steam_id; });
+                    ImGui::PushID(other.id.c_str());
+                    if (is_friend && other.lobby != game->lobby)
+                    {
+                        if (ImGui::Button(("Invite " + other.profile).c_str()))
+                        {
+                            _status = _server->invite_to_current_lobby(game->id, other.steam_id)
+                                          ? "invitation sent to " + other.profile
+                                          : "could not invite " + other.profile;
+                        }
+                    }
+                    else
+                    {
+                        ImGui::BeginDisabled();
+                        ImGui::Button(("Invite " + other.profile).c_str());
+                        ImGui::EndDisabled();
+                        ImGui::SameLine();
+                        ImGui::TextDisabled("%s", !is_friend ? "not a friend of this profile"
+                                                             : "already in the lobby");
+                    }
+                    ImGui::PopID();
+                }
+            }
+        }
 
         const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg;
         if (ImGui::BeginTable("stats", 2, flags))

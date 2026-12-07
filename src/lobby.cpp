@@ -447,8 +447,7 @@ const Lobby* LobbyWorld::find_lobby(std::uint64_t id) const noexcept
 
 bool LobbyWorld::invite_friend(const Session& session, std::uint64_t lobby_id,
                                std::uint64_t invitee,
-                               std::vector<std::pair<std::uint64_t, Json>>& notifications,
-                               bool then_join)
+                               std::vector<std::pair<std::uint64_t, Json>>& notifications)
 {
     // An invite comes from inside the room it is for: a game standing nowhere has no
     // room to name and no member to attribute the invite to.
@@ -473,15 +472,91 @@ bool LobbyWorld::invite_friend(const Session& session, std::uint64_t lobby_id,
     }
     notifications.emplace_back(invitee,
                                lobby_invite_payload(me, lobby->id, session.profile().app_id));
-    // The acceptance is this harness's stand-in for the friend clicking the toast: the
-    // join request carries the command line the friend's own parser understands, and a
-    // friend with no game running simply never hears either of them, because the server
-    // queues a notification only for a session that is live.
-    if (then_join)
+    // The invitation waits until the target answers it - the prompt is drawn over that
+    // game, and the join request a real acceptance sends is queued from accept_invite().
+    // A second invitation into the same room replaces the first: one room deserves one
+    // card, not two.
+    PendingInvite invite;
+    invite.inviter = me;
+    invite.inviter_name = session.profile().persona_name;
+    invite.lobby = lobby->id;
+    bool replaced = false;
+    for (auto& [waiting_for, waiting] : _invites)
     {
-        notifications.emplace_back(invitee, game_join_request_payload(me, lobby->id));
+        if (waiting_for == invitee && waiting.lobby == lobby->id)
+        {
+            waiting = invite;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced)
+    {
+        _invites.emplace_back(invitee, std::move(invite));
     }
     return true;
+}
+
+std::vector<PendingInvite> LobbyWorld::invites_for(std::uint64_t steam_id) const
+{
+    std::vector<PendingInvite> invites;
+    for (const auto& [waiting_for, invite] : _invites)
+    {
+        if (waiting_for == steam_id)
+        {
+            invites.push_back(invite);
+        }
+    }
+    return invites;
+}
+
+bool LobbyWorld::accept_invite(std::uint64_t invitee, std::uint64_t lobby,
+                               std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    for (auto it = _invites.begin(); it != _invites.end(); ++it)
+    {
+        if (it->first != invitee || it->second.lobby != lobby)
+        {
+            continue;
+        }
+        const PendingInvite invite = it->second;
+        _invites.erase(it);
+        // The room may have gone away while the invitation sat there. There is nothing
+        // left to join, so accepting it tells the game nothing rather than inventing a
+        // room to send it to.
+        if (find_lobby(lobby) == nullptr)
+        {
+            return false;
+        }
+        notifications.emplace_back(invitee, game_join_request_payload(invite.inviter, lobby));
+        return true;
+    }
+    return false;
+}
+
+bool LobbyWorld::decline_invite(std::uint64_t invitee, std::uint64_t lobby)
+{
+    for (auto it = _invites.begin(); it != _invites.end(); ++it)
+    {
+        if (it->first == invitee && it->second.lobby == lobby)
+        {
+            _invites.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::uint64_t LobbyWorld::lobby_of(std::uint64_t steam_id) const noexcept
+{
+    for (const Lobby& lobby : _lobbies)
+    {
+        if (lobby.find_member(steam_id) != nullptr)
+        {
+            return lobby.id;
+        }
+    }
+    return 0;
 }
 
 const LobbyMember* LobbyWorld::find_member_anywhere(std::uint64_t steam_id) const noexcept
@@ -787,6 +862,18 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
             member.set("name", session.profile().persona_name);
             lobby->members.push_back(std::move(member));
             notify_member_change(*lobby, lobby->members.back(), me, kMemberEntered, notifications);
+        }
+        // Whatever card the target still had for this room is answered by standing in it.
+        for (auto it = _invites.begin(); it != _invites.end();)
+        {
+            if (it->first == me && it->second.lobby == lobby->id)
+            {
+                it = _invites.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
         out = from_lobby_calling(id_value(_next_call++), lobby_enter_payload(lobby->id));
         return true;

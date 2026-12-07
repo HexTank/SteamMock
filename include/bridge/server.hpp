@@ -85,6 +85,10 @@ struct SessionSnapshot
     std::string arch;
     std::int64_t pid = 0;
     std::string profile;
+    // The identity behind the profile, and the room it is standing in. The live view
+    // addresses an invite to the first and offers the second as the room to invite into.
+    std::uint64_t steam_id = 0;
+    std::uint64_t lobby = 0;
     std::vector<std::pair<std::string, std::int64_t>> stats;
     std::vector<Achievement> achievements;
     // What the Steam overlay is doing for this game, and the friends its invite
@@ -92,6 +96,9 @@ struct SessionSnapshot
     // it, and the server answers the calls behind it.
     OverlayState overlay;
     std::vector<FriendSnapshot> friends;
+    // Invitations this game has been sent and has not answered. Their presence is what
+    // pops the target's overlay open with an Accept/Decline card.
+    std::vector<PendingInvite> invites;
     std::size_t call_count = 0;
     bool connected = false;
     std::int64_t connected_at_unix_ms = 0;
@@ -214,12 +221,29 @@ class Server
     // a game, and both tell that game through the inbox and GameOverlayActivated_t.
     void set_overlay_active(const std::string& session_id, bool active, bool user_initiated);
     void open_overlay(const std::string& session_id, const std::string& dialog);
+    // An invite from the overlay's friends list, into the room the game named in its
+    // invite dialog.
     bool invite_from_overlay(const std::string& session_id, std::uint64_t friend_id);
+    // The same invite from the live view, into the room the game is actually standing in.
+    // False when that game is in no room, the target is not its friend, or the target
+    // already has a seat.
+    bool invite_to_current_lobby(const std::string& session_id, std::uint64_t invitee);
+
+    // The target's answer to the card its overlay drew. Accepting posts the join request
+    // a real client sends when the toast is clicked; the game joins through its own
+    // parser. Declining only takes the card away.
+    bool accept_invite(const std::string& session_id, std::uint64_t lobby);
+    bool decline_invite(const std::string& session_id, std::uint64_t lobby);
 
   private:
     Session* find_session(const std::string& id) noexcept;
 
     void log(LogLevel level, const std::string& message) const;
+    // Hands each payload to every connected session that answers to its Steam id. The
+    // world names players rather than sessions, because only the server knows which
+    // connection is still there to hear it.
+    void deliver_notifications(
+        const std::vector<std::pair<std::uint64_t, Json>>& notifications);
     void accept_loop(std::uintptr_t listener);
     // One connection, with everything it can throw caught and its socket closed exactly
     // once: a worker thread has nothing to return an exception to, and a handle closed

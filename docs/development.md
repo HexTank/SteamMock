@@ -314,17 +314,22 @@ draws the page where Steam's client would:
   dialog its target; `RegisterProtocolInOverlayBrowser` keeps the protocol and answers true.
 * `ActivateGameOverlayInviteDialog` opens the friends page with the room named. It does not invite
   everybody the game knows: the live view's friends list is where one friend is picked, and that pick
-  reaches `LobbyWorld::invite_friend`, the same rule `InviteUserToLobby` uses. The harness still
-  stands in for the friend accepting, because there is no second Steam client to click the toast, so
-  the pick sends the invite and then the join request a real acceptance would.
+  reaches `LobbyWorld::invite_friend`, the same rule `InviteUserToLobby` uses. The invitation now
+  waits on the target instead of standing in for its acceptance: the target's overlay window opens
+  over that game with the inviter, the room, and **Accept**/**Decline**. Accepting queues the
+  `GameRichPresenceJoinRequested_t` a real client sends when the toast is clicked, and the game joins
+  through its own parser on its next call; declining only takes the card away. The live view's
+  **Game state** panel reaches the same method from the room the game is actually standing in.
 * Shift+Tab toggles the overlay for the game whose window has focus, which is the one Steam would
   act on; closing it posts the same `GameOverlayActivated_t` with `m_bActive` false and
   `m_bUserInitiated` true. The callbacks travel on the game's next reply, the same way a lobby
   notification does.
 * Each game's page is a borderless, always-on-top window of its own, kept over that game's client
   area and hidden when the game is minimized - two clients show two overlays, each over its own
-  frame, rather than sharing one in the live view. A game cannot be drawn *inside* by a replacement
-  `steam_api.dll`, so this is the closest a harness can come to what Steam's injected overlay does.
+  frame, rather than sharing one in the live view. An invitation opens that window even when the
+  overlay itself is closed, as a card over the middle of the game rather than a full page. A game
+  cannot be drawn *inside* by a replacement `steam_api.dll`, so this is the closest a harness can
+  come to what Steam's injected overlay does.
 
 ### What nobody answers yet
 

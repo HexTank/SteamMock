@@ -77,6 +77,16 @@ struct P2PPacket
     bool loopback = false;
 };
 
+// An invitation somebody has been sent and has not answered yet. It is the invitation
+// the live view and the target game's overlay draw, and it holds the inviter's name
+// because the target may outlive the room that named them.
+struct PendingInvite
+{
+    std::uint64_t inviter = 0;
+    std::string inviter_name;
+    std::uint64_t lobby = 0;
+};
+
 // What one lobby call resolved to, plus what the *other* members have to be told.
 //
 // A notification names a Steam id rather than a session because only the server
@@ -138,14 +148,28 @@ class LobbyWorld
     bool answer(const Session& session, const std::string& call, const Json& args, Answer& out,
                 std::vector<std::pair<std::uint64_t, Json>>& notifications);
 
-    // Sends one invite, followed by the join request that stands in for the friend
-    // accepting it. The overlay's friend picker and InviteUserToLobby both come through
-    // here, so the two cannot drift. False when the room is not one this game is in, the
-    // target is not a friend, or the target is already standing in the room - which is
-    // Steam declining the same three things.
+    // Sends one invite. The overlay's friend picker and InviteUserToLobby both come through
+    // here, so the two cannot drift, and so does the live view's own invite control. The
+    // invitation waits in this world until the target accepts or declines it. False when
+    // the room is not one this game is in, the target is not a friend, or the target is
+    // already standing in the room - which is Steam declining the same three things.
     bool invite_friend(const Session& session, std::uint64_t lobby_id, std::uint64_t invitee,
-                       std::vector<std::pair<std::uint64_t, Json>>& notifications,
-                       bool then_join = false);
+                       std::vector<std::pair<std::uint64_t, Json>>& notifications);
+
+    // The invitations waiting on one identity, newest last. Empty when there are none,
+    // which is what a live view draws no prompt for.
+    std::vector<PendingInvite> invites_for(std::uint64_t steam_id) const;
+
+    // The target's answer. Accepting removes the invitation and queues the join request
+    // a real client sends when the person clicks the toast; the game reads it on its next
+    // call and joins through its own parser. Declining removes it and tells nobody.
+    bool accept_invite(std::uint64_t invitee, std::uint64_t lobby,
+                       std::vector<std::pair<std::uint64_t, Json>>& notifications);
+    bool decline_invite(std::uint64_t invitee, std::uint64_t lobby);
+
+    // The first room this identity is standing in, or 0 when it is in none. The live view
+    // invites from its game's current room rather than from an overlay dialog's named one.
+    std::uint64_t lobby_of(std::uint64_t steam_id) const noexcept;
 
     // The room behind an id, for a viewer that needs to draw it - the live view's
     // overlay, which asks whether a friend already has a seat before offering to send
@@ -218,6 +242,11 @@ class LobbyWorld
     std::vector<Lobby> _lobbies;
     std::uint64_t _next_lobby_id = kFirstLobbyId;
     std::uint64_t _next_call = kFirstCallHandle;
+
+    // Invitations sent and not answered, by invitee. One per room: a second invitation
+    // into the room a person already has a card for replaces it rather than stacking a
+    // duplicate prompt on the same target.
+    std::vector<std::pair<std::uint64_t, PendingInvite>> _invites;
 
     // Every player this run has heard from, by Steam id, and the name they gave.
     //
