@@ -73,7 +73,11 @@ struct FriendSnapshot
     std::uint64_t steam_id = 0;
     std::string persona_name;
     std::string profile;
+    // Whether this run already has them seated in the room the overlay is inviting into,
+    // and in the room the game itself is standing in - which are not the same room when
+    // the game is in one and the overlay is inviting into another.
     bool in_lobby = false;
+    bool in_current_lobby = false;
 };
 
 // What one connected game looks like from outside, without handing out a pointer
@@ -228,6 +232,38 @@ class Server
     // False when that game is in no room, the target is not its friend, or the target
     // already has a seat.
     bool invite_to_current_lobby(const std::string& session_id, std::uint64_t invitee);
+    // An invitation from one of this game's own friends, made by the run rather than by a
+    // second client. It names a dummy endpoint instead of a room - nothing is expected to
+    // join it - so the card and the accept path can be exercised with one game attached.
+    // False when the game is gone or the friend is not one of its friends.
+    bool send_test_invite(const std::string& session_id, std::uint64_t friend_id);
+
+    // The target-side reactions the live view can make happen on demand, so a game's
+    // notification and roster UI can be tried without the flow that normally produces it.
+    // Each one updates the state the game will ask about afterwards, so the callback and
+    // the next query agree.
+    //
+    // Marks an achievement achieved and tells the game the stats and achievement were
+    // stored. False when the game is gone or the profile has no such achievement.
+    bool test_unlock_achievement(const std::string& session_id, const std::string& achievement);
+    // Adds the first friend who is not in the game's current lobby, or removes the first
+    // one who is. False when the game is in no lobby, or no friend fits.
+    bool test_lobby_friend_join(const std::string& session_id);
+    bool test_lobby_friend_leave(const std::string& session_id);
+    // Removes the game from its lobby and tells it it was kicked, with one of its friends
+    // (or the owner) as the admin.
+    bool test_lobby_kick(const std::string& session_id);
+    // Posts SteamServersDisconnected_t or SteamServersConnected_t. The event only: the
+    // scenario still decides what BLoggedOn and IsSteamRunning answer, so a game that
+    // re-checks those needs the matching live override too.
+    bool test_steam_connection(const std::string& session_id, bool connected);
+    // P2PSessionRequest_t from the named friend. Accepting it is the world's usual
+    // answer, so a game's network prompt can be exercised with no second client.
+    bool test_p2p_request(const std::string& session_id, std::uint64_t friend_id);
+    // An arbitrary declared callback, with `event` naming it and `in` holding its fields.
+    // False when the game is gone or the payload has no event name. Nothing here checks
+    // the name or the fields: the stub is where the layouts are known, and it says so.
+    bool inject_event(const std::string& session_id, Json event);
 
     // The target's answer to the card its overlay drew. Accepting posts the join request
     // a real client sends when the toast is clicked; the game joins through its own

@@ -101,7 +101,12 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
   is told the overlay activated and deactivated through `GameOverlayActivated_t`.
 * **Game state.** Who the game thinks it is talking to: app id, Steam id, persona, language, and the
   stats and achievements it has been told about. When the game is in a lobby, this is also where the
-  live view invites another identity from the run into it.
+  live view invites another identity from the run into it. A **Send test invite** control plays the
+  profile's first friend instead, so the card and the accept path can be tried with a single game
+  attached; the invitation names a dummy endpoint rather than a real lobby. **Test events** emits the
+  target-side callbacks a game normally waits for - achievement stored, friend joined/left/kicked,
+  Steam disconnected/reconnected, a P2P request - and updates the state the game will ask about
+  afterwards. A custom event box takes any callback name and its `in` fields.
 
 ## Where to read more
 

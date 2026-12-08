@@ -61,7 +61,9 @@
 namespace
 {
 
+using steammock::Achievement;
 using steammock::CallRecord;
+using steammock::FriendSnapshot;
 using steammock::Json;
 using steammock::LogLevel;
 using steammock::Overrides;
@@ -877,6 +879,212 @@ class LiveView
             }
         }
 
+        // An invitation the other way: the live view plays a friend from the profile so the
+        // card and the accept path can be tried with one game attached. A friend is the only
+        // identity the world will address an invite from, and the endpoint it names is a
+        // dummy - nothing is expected to join it. Which friend is not the player's to choose
+        // here - none of them are connected - so the first one in the profile stands for
+        // them all.
+        ImGui::Separator();
+        ImGui::TextUnformatted("Test invite");
+        if (!game->connected)
+        {
+            ImGui::TextDisabled("The game has gone, so an invitation would have nowhere to land.");
+        }
+        else if (game->friends.empty())
+        {
+            ImGui::TextDisabled("This profile has no friends, so there is nobody to invite you.");
+        }
+        else
+        {
+            const FriendSnapshot& inviter = game->friends.front();
+            if (_server && ImGui::Button("Send test invite"))
+            {
+                _status = _server->send_test_invite(game->id, inviter.steam_id)
+                              ? "test invitation sent from " + inviter.persona_name
+                              : "could not send a test invitation from " + inviter.persona_name;
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("as %s", inviter.persona_name.c_str());
+            ImGui::TextDisabled(
+                game->overlay.enabled
+                    ? "No client of its own: accepting names a dummy room, not a real lobby."
+                    : "This profile disables the overlay, so no card is drawn - the game is "
+                      "still told about the invite.");
+        }
+
+        // The target-side reactions the live view can make happen on demand: the same
+        // callbacks the correct flow would produce, without the flow, and with the state
+        // the game will ask about afterwards kept in step.
+        ImGui::Separator();
+        if (ImGui::CollapsingHeader("Test events", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            if (game->achievements.empty())
+            {
+                ImGui::TextDisabled("This profile has no achievements to unlock.");
+            }
+            else
+            {
+                const Achievement* chosen = nullptr;
+                for (const Achievement& achievement : game->achievements)
+                {
+                    if (achievement.name == _test_achievement)
+                    {
+                        chosen = &achievement;
+                        break;
+                    }
+                }
+                if (chosen == nullptr)
+                {
+                    chosen = &game->achievements.front();
+                    _test_achievement = chosen->name;
+                }
+                ImGui::SetNextItemWidth(220);
+                if (ImGui::BeginCombo("achievement", chosen->name.c_str()))
+                {
+                    for (const Achievement& achievement : game->achievements)
+                    {
+                        const bool selected = achievement.name == chosen->name;
+                        const std::string label =
+                            achievement.name + (achievement.achieved ? " (achieved)" : "");
+                        if (ImGui::Selectable(label.c_str(), selected))
+                        {
+                            _test_achievement = achievement.name;
+                        }
+                        if (selected)
+                        {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine();
+                if (_server && ImGui::Button("Unlock achievement"))
+                {
+                    _status = _server->test_unlock_achievement(game->id, chosen->name)
+                                  ? "unlocked " + chosen->name
+                                  : "could not unlock " + chosen->name;
+                }
+            }
+
+            if (game->lobby == 0)
+            {
+                ImGui::TextDisabled("Lobby events need the game to be in a lobby.");
+            }
+            else
+            {
+                const FriendSnapshot* absent = nullptr;
+                const FriendSnapshot* present = nullptr;
+                for (const FriendSnapshot& friend_entry : game->friends)
+                {
+                    if (!friend_entry.in_current_lobby && absent == nullptr)
+                    {
+                        absent = &friend_entry;
+                    }
+                    if (friend_entry.in_current_lobby && present == nullptr)
+                    {
+                        present = &friend_entry;
+                    }
+                }
+                ImGui::BeginDisabled(_server == nullptr || absent == nullptr);
+                if (_server != nullptr &&
+                    ImGui::Button(absent != nullptr
+                                      ? ("Add " + absent->persona_name + " to lobby").c_str()
+                                      : "Add friend to lobby"))
+                {
+                    _status = _server->test_lobby_friend_join(game->id)
+                                  ? "friend joined the lobby"
+                                  : "could not add a friend to the lobby";
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(_server == nullptr || present == nullptr);
+                if (_server != nullptr &&
+                    ImGui::Button(present != nullptr
+                                      ? ("Remove " + present->persona_name).c_str()
+                                      : "Remove friend"))
+                {
+                    _status = _server->test_lobby_friend_leave(game->id)
+                                  ? "friend left the lobby"
+                                  : "could not remove a friend from the lobby";
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (_server && ImGui::Button("Kick me"))
+                {
+                    _status = _server->test_lobby_kick(game->id) ? "kicked from the lobby"
+                                                                 : "could not kick";
+                }
+            }
+
+            if (_server && ImGui::Button("Disconnect from Steam"))
+            {
+                _status = _server->test_steam_connection(game->id, false) ? "Steam disconnected"
+                                                                          : "could not disconnect";
+            }
+            ImGui::SameLine();
+            if (_server && ImGui::Button("Reconnect to Steam"))
+            {
+                _status = _server->test_steam_connection(game->id, true) ? "Steam reconnected"
+                                                                         : "could not reconnect";
+            }
+            if (!game->friends.empty())
+            {
+                const FriendSnapshot& friend_entry = game->friends.front();
+                if (_server &&
+                    ImGui::Button(("P2P request from " + friend_entry.persona_name).c_str()))
+                {
+                    _status = _server->test_p2p_request(game->id, friend_entry.steam_id)
+                                  ? "P2P request sent from " + friend_entry.persona_name
+                                  : "could not send a P2P request";
+                }
+            }
+
+            if (_server && ImGui::Button("Screenshot request"))
+            {
+                Json event = Json::object();
+                event["event"] = Json("ScreenshotRequested_t");
+                event["in"] = Json::object();
+                _status = _server->inject_event(game->id, std::move(event))
+                              ? "screenshot requested"
+                              : "could not request a screenshot";
+            }
+            ImGui::SameLine();
+            if (_server && ImGui::Button("Shutdown"))
+            {
+                Json event = Json::object();
+                event["event"] = Json("SteamShutdown_t");
+                event["in"] = Json::object();
+                _status = _server->inject_event(game->id, std::move(event))
+                              ? "shutdown sent"
+                              : "could not send shutdown";
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Any other callback: its name and the fields of `in`.");
+            ImGui::SetNextItemWidth(220);
+            ImGui::InputText("##event_name", _event_name, sizeof(_event_name));
+            ImGui::InputTextMultiline("##event_fields", _event_fields, sizeof(_event_fields),
+                                      ImVec2(-1.0f, 56.0f));
+            if (_server && ImGui::Button("Send event"))
+            {
+                const Json fields = Json::parse(_event_fields, nullptr, false);
+                if (fields.is_discarded() || !fields.is_object())
+                {
+                    _status = "event fields are not a JSON object";
+                }
+                else
+                {
+                    Json event = Json::object();
+                    event["event"] = Json(std::string(_event_name));
+                    event["in"] = fields;
+                    _status = _server->inject_event(game->id, std::move(event))
+                                  ? std::string("event sent: ") + _event_name
+                                  : "could not send the event";
+                }
+            }
+        }
+
         const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg;
         if (ImGui::BeginTable("stats", 2, flags))
         {
@@ -1451,6 +1659,12 @@ class LiveView
     bool _tallies_dirty = false;
     std::vector<SessionSnapshot> _games;
     std::string _selected;
+    // The test events section: the achievement its unlock button acts on, and the last
+    // custom callback entered. The achievement is re-defaulted to the profile's first
+    // whenever the stored name is not in the game being drawn.
+    std::string _test_achievement;
+    char _event_name[128] = "ScreenshotRequested_t";
+    char _event_fields[512] = "{}";
 
     ImGuiTextFilter _filter;
     bool _follow = true;

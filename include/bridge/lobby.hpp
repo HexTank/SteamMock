@@ -100,6 +100,11 @@ class LobbyWorld
     // than a small counter it might mistake for an index.
     static constexpr std::uint64_t kFirstLobbyId = 109775240917155840ull;
 
+    // The endpoint a test invitation names. Nothing is behind it and nothing is expected to
+    // be: it sits below the first room this run can mint, so it can never name a room a game
+    // made, and the target is not expected to join it. It is for the card and the accept UI.
+    static constexpr std::uint64_t kTestInviteLobby = kFirstLobbyId - 1ull;
+
     // Call handles are ours to choose - a game only ever hands one back - but they
     // must not collide within a run, because that is what a call result is filed
     // under.
@@ -156,6 +161,27 @@ class LobbyWorld
     bool invite_friend(const Session& session, std::uint64_t lobby_id, std::uint64_t invitee,
                        std::vector<std::pair<std::uint64_t, Json>>& notifications);
 
+    // An invitation a run makes to itself, for testing the target's side without a second
+    // client to send one. It names kTestInviteLobby rather than a room: no room is made and
+    // none is expected to be joined, because the card and the game's own accept path are
+    // what is being tried. False when the two are the same identity.
+    bool send_test_invite(std::uint64_t invitee, std::uint64_t inviter,
+                          const std::string& inviter_name, std::int64_t app_id,
+                          std::vector<std::pair<std::uint64_t, Json>>& notifications);
+
+    // A member a test adds to, removes from or kicks out of a room, as if a second client
+    // had done it. The room is one this run already has, because a roster with nobody in
+    // it is not what the live view is trying. False when the room or member is not there,
+    // or the change is a no-op.
+    bool test_member_join(std::uint64_t lobby_id, std::uint64_t member_id,
+                          const std::string& persona,
+                          std::vector<std::pair<std::uint64_t, Json>>& notifications);
+    bool test_member_leave(std::uint64_t lobby_id, std::uint64_t member_id,
+                           std::vector<std::pair<std::uint64_t, Json>>& notifications);
+    bool test_member_kick(std::uint64_t lobby_id, std::uint64_t member_id,
+                          std::uint64_t admin_id,
+                          std::vector<std::pair<std::uint64_t, Json>>& notifications);
+
     // The invitations waiting on one identity, newest last. Empty when there are none,
     // which is what a live view draws no prompt for.
     std::vector<PendingInvite> invites_for(std::uint64_t steam_id) const;
@@ -179,6 +205,10 @@ class LobbyWorld
   private:
     Lobby* find_lobby(std::uint64_t id) noexcept;
     const LobbyMember* find_member_anywhere(std::uint64_t steam_id) const noexcept;
+
+    // Files the card a target's overlay draws, replacing one it already has for the same
+    // room rather than stacking a second prompt.
+    void queue_invite(std::uint64_t invitee, PendingInvite invite);
 
     // The name this run knows for a player, whoever they are and whether or not they are
     // still in a room. Empty means this run has never heard from them.

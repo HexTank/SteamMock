@@ -28,6 +28,19 @@ using socket_io::socket_t;
 // not woken for nothing, short enough that stopping the server is over in a moment.
 constexpr long kReadSliceMicroseconds = 200 * 1000;
 
+// k_EResultOK: what a stored stat or achievement reports when it went in.
+constexpr std::int64_t kResultOK = 1;
+
+// One callback as the backend spells it: the name the stub looks up and the fields it
+// writes into the game's structure.
+Json event_payload(const char* name, Json fields)
+{
+    Json event = Json::object();
+    event["event"] = Json(name);
+    event["in"] = std::move(fields);
+    return event;
+}
+
 // Reads exactly this many bytes off a socket that may have nothing to say yet.
 //
 // The wait is a select() slice rather than a plain blocking recv() because a blocked
@@ -509,8 +522,10 @@ std::vector<SessionSnapshot> Server::sessions() const
                                : std::vector<PendingInvite>();
         snapshot.friends.clear();
         snapshot.friends.reserve(session->profile().friends.size());
-        const Lobby* room =
+        const Lobby* overlay_room =
             snapshot.overlay.lobby != 0 ? _world.find_lobby(snapshot.overlay.lobby) : nullptr;
+        const Lobby* current_room =
+            snapshot.lobby != 0 ? _world.find_lobby(snapshot.lobby) : nullptr;
         for (const Friend& friend_entry : session->profile().friends)
         {
             FriendSnapshot friend_snapshot;
@@ -518,7 +533,9 @@ std::vector<SessionSnapshot> Server::sessions() const
             friend_snapshot.persona_name = friend_entry.persona_name;
             friend_snapshot.profile = friend_entry.profile;
             friend_snapshot.in_lobby =
-                room != nullptr && room->find_member(friend_entry.steam_id) != nullptr;
+                overlay_room != nullptr && overlay_room->find_member(friend_entry.steam_id) != nullptr;
+            friend_snapshot.in_current_lobby =
+                current_room != nullptr && current_room->find_member(friend_entry.steam_id) != nullptr;
             snapshot.friends.push_back(std::move(friend_snapshot));
         }
         snapshot.connected_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -614,6 +631,200 @@ bool Server::invite_to_current_lobby(const std::string& session_id, std::uint64_
         return false;
     }
     deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::send_test_invite(const std::string& session_id, std::uint64_t friend_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    std::string friend_name;
+    if (!session->profile().find_friend(friend_id, friend_name))
+    {
+        return false;
+    }
+    std::vector<std::pair<std::uint64_t, Json>> notifications;
+    if (!_world.send_test_invite(session->profile().steam_id, friend_id, friend_name,
+                                 session->profile().app_id, notifications))
+    {
+        return false;
+    }
+    deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::test_unlock_achievement(const std::string& session_id,
+                                     const std::string& achievement)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    Achievement* target = session->profile().find_achievement(achievement);
+    if (target == nullptr)
+    {
+        return false;
+    }
+    target->achieved = true;
+    session->note_achievement_set(achievement);
+
+    const std::int64_t app = session->profile().app_id;
+    Json stored = Json::object();
+    stored["m_nGameID"] = Json(static_cast<std::uint64_t>(app));
+    stored["m_eResult"] = Json(kResultOK);
+    _inbox[session->id()].push_back(event_payload("UserStatsStored_t", std::move(stored)));
+
+    Json unlocked = Json::object();
+    unlocked["m_nGameID"] = Json(static_cast<std::uint64_t>(app));
+    unlocked["m_bGroupAchievement"] = Json(false);
+    unlocked["m_rgchAchievementName"] = Json(achievement);
+    unlocked["m_nCurProgress"] = Json(0);
+    unlocked["m_nMaxProgress"] = Json(0);
+    _inbox[session->id()].push_back(
+        event_payload("UserAchievementStored_t", std::move(unlocked)));
+    return true;
+}
+
+bool Server::test_lobby_friend_join(const std::string& session_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    const std::uint64_t lobby = _world.lobby_of(session->profile().steam_id);
+    if (lobby == 0)
+    {
+        return false;
+    }
+    for (const Friend& friend_entry : session->profile().friends)
+    {
+        std::vector<std::pair<std::uint64_t, Json>> notifications;
+        if (_world.test_member_join(lobby, friend_entry.steam_id, friend_entry.persona_name,
+                                    notifications))
+        {
+            deliver_notifications(notifications);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Server::test_lobby_friend_leave(const std::string& session_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    const std::uint64_t lobby = _world.lobby_of(session->profile().steam_id);
+    if (lobby == 0)
+    {
+        return false;
+    }
+    for (const Friend& friend_entry : session->profile().friends)
+    {
+        std::vector<std::pair<std::uint64_t, Json>> notifications;
+        if (_world.test_member_leave(lobby, friend_entry.steam_id, notifications))
+        {
+            deliver_notifications(notifications);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Server::test_lobby_kick(const std::string& session_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    const std::uint64_t lobby = _world.lobby_of(session->profile().steam_id);
+    if (lobby == 0)
+    {
+        return false;
+    }
+    // Somebody else did it: a friend when the profile has one, and the target itself only
+    // when there is nobody else to attribute a kick to.
+    const std::uint64_t admin = session->profile().friends.empty()
+                                    ? session->profile().steam_id
+                                    : session->profile().friends.front().steam_id;
+    std::vector<std::pair<std::uint64_t, Json>> notifications;
+    if (!_world.test_member_kick(lobby, session->profile().steam_id, admin, notifications))
+    {
+        return false;
+    }
+    deliver_notifications(notifications);
+    return true;
+}
+
+bool Server::test_steam_connection(const std::string& session_id, bool connected)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    if (connected)
+    {
+        _inbox[session->id()].push_back(event_payload("SteamServersConnected_t", Json::object()));
+        return true;
+    }
+    Json fields = Json::object();
+    fields["m_eResult"] = Json(3); // k_EResultNoConnection
+    _inbox[session->id()].push_back(event_payload("SteamServersDisconnected_t", std::move(fields)));
+    return true;
+}
+
+bool Server::test_p2p_request(const std::string& session_id, std::uint64_t friend_id)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    std::string friend_name;
+    if (!session->profile().find_friend(friend_id, friend_name))
+    {
+        return false;
+    }
+    Json fields = Json::object();
+    fields["m_steamIDRemote"] = Json(static_cast<std::int64_t>(friend_id));
+    _inbox[session->id()].push_back(event_payload("P2PSessionRequest_t", std::move(fields)));
+    return true;
+}
+
+bool Server::inject_event(const std::string& session_id, Json event)
+{
+    std::scoped_lock lock(_mutex);
+    Session* session = find_session(session_id);
+    if (session == nullptr || !session->connected())
+    {
+        return false;
+    }
+    const Json* name = json_member(event, "event");
+    if (name == nullptr || !name->is_string() || as_string(*name).empty())
+    {
+        return false;
+    }
+    if (json_member(event, "in") == nullptr)
+    {
+        event["in"] = Json::object();
+    }
+    _inbox[session->id()].push_back(std::move(event));
     return true;
 }
 

@@ -319,7 +319,22 @@ draws the page where Steam's client would:
   over that game with the inviter, the room, and **Accept**/**Decline**. Accepting queues the
   `GameRichPresenceJoinRequested_t` a real client sends when the toast is clicked, and the game joins
   through its own parser on its next call; declining only takes the card away. The live view's
-  **Game state** panel reaches the same method from the room the game is actually standing in.
+  **Game state** panel reaches the same method from the room the game is actually standing in. A
+  **Send test invite** control there plays the profile's first friend instead, so the card and the
+  accept path can be exercised with a single game attached: the invitation names a dummy endpoint
+  rather than a real lobby, and the target is not expected to join anything.
+* **Test events** in the same panel sends the unsolicited callbacks a game normally gets from a
+  flow that has not happened, and changes the state that game will ask about afterwards so the two
+  agree. **Unlock achievement** marks one achieved and emits `UserStatsStored_t` and
+  `UserAchievementStored_t`; the lobby controls add, remove or kick a member and emit the roster
+  callbacks (`LobbyChatUpdate_t`, `LobbyDataUpdate_t`, `LobbyKicked_t`); **Disconnect** and
+  **Reconnect** emit `SteamServersDisconnected_t` and `SteamServersConnected_t` (the event only -
+  `BLoggedOn` and `IsSteamRunning` are still the scenario's, so a game that re-checks those wants a
+  live override); and the P2P control emits `P2PSessionRequest_t`, whose accept path the world
+  already answers. The custom box sends any declared callback by name with its `in` fields, which
+  is where one-off events such as `ScreenshotRequested_t`, `SteamShutdown_t`, `DlcInstalled_t` and
+  `GameWebCallback_t` live. Nothing checks the custom event against the layouts - the stub does,
+  and says so when the name or a field is wrong.
 * Shift+Tab toggles the overlay for the game whose window has focus, which is the one Steam would
   act on; closing it posts the same `GameOverlayActivated_t` with `m_bActive` false and
   `m_bUserInitiated` true. The callbacks travel on the game's next reply, the same way a lobby

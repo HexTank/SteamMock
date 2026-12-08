@@ -108,6 +108,28 @@ std::string answer_of(const Json& reply)
     return answer != nullptr && answer->is_string() ? steammock::as_string(*answer) : std::string();
 }
 
+// The first payload of this name in a reply's events, or null when that call carried none.
+const Json* event_named(const Json& reply, const std::string& name)
+{
+    const Json* events = steammock::json_member(reply, "events");
+    if (events == nullptr || !events->is_array())
+    {
+        return nullptr;
+    }
+    for (const Json& event : *events)
+    {
+        const Json* event_name = steammock::json_member(event, "event");
+        if (event_name != nullptr && event_name->is_string() &&
+            steammock::as_string(*event_name) == name)
+        {
+            return &event;
+        }
+    }
+    return nullptr;
+}
+
+bool has_event(const Json& reply, const std::string& name) { return event_named(reply, name) != nullptr; }
+
 // One framed message out, one framed answer back: exactly what a stub does.
 bool exchange(steammock::TcpTransport& client, const Json& message, Json& reply)
 {
@@ -374,7 +396,241 @@ void test_an_invite_waits_for_its_target()
     server.stop();
 }
 
-// Four threads stopping at once, which is what stop() used to be unable to survive:
+// A test invite plays the friend, so the card and the accept path can be tried with one game
+// attached. Nothing is expected to join the room it names: the endpoint is a dummy, and the
+// point is the card and the join request the game's own parser reacts to.
+void test_a_test_invite_needs_no_second_client()
+{
+    std::printf("[:] a test invite needs no second client\n");
+
+    constexpr std::uint64_t kSoloId = 76561198000000001ull;
+    constexpr std::uint64_t kFriendId = 76561198999999999ull;
+    const char* scenario_text =
+        "{\"profiles\":{"
+        "\"solo\":{\"app_id\":480,\"steam_id\":76561198000000001,\"persona_name\":\"Solo\","
+        "\"friends\":[{\"steam_id\":76561198999999999,\"persona_name\":\"Ada\"}]}}}";
+
+    Json scenario;
+    if (!steammock::parse(scenario_text, scenario))
+    {
+        check("the test-invite scenario parses", false);
+        return;
+    }
+
+    steammock::ServerOptions options;
+    options.port = 0;
+    options.log_level = steammock::LogLevel::error;
+    steammock::Server server(steammock::Dispatcher(scenario), options);
+
+    std::string error;
+    if (!server.start(error))
+    {
+        check("the test-invite server binds a free port", false);
+        std::printf("        %s\n", error.c_str());
+        return;
+    }
+
+    steammock::TcpTransport client;
+    Json reply;
+    check("the only game connects", client.connect("127.0.0.1", server.port()) &&
+                                        exchange(client, hello_message("solo"), reply));
+    const Json* session_value = steammock::json_member(reply, "session");
+    const std::string session = session_value != nullptr && session_value->is_string()
+                                    ? steammock::as_string(*session_value)
+                                    : std::string();
+    check("and it is the only session",
+          !session.empty() && wait_until([&server]
+                                         { return server.sessions().size() == 1u; }, 5.0));
+
+    auto snapshot_of = [&server](const std::string& id)
+    {
+        for (const steammock::SessionSnapshot& snapshot : server.sessions())
+        {
+            if (snapshot.id == id)
+            {
+                return snapshot;
+            }
+        }
+        return steammock::SessionSnapshot{};
+    };
+
+    check("a test invite from one of the profile's friends is sent",
+          server.send_test_invite(session, kFriendId));
+    const steammock::SessionSnapshot invited = snapshot_of(session);
+    const std::uint64_t lobby = invited.invites.empty() ? 0 : invited.invites[0].lobby;
+    check("the card names the friend and the dummy endpoint",
+          invited.invites.size() == 1u && invited.invites[0].inviter == kFriendId &&
+              invited.invites[0].inviter_name == "Ada" &&
+              lobby == steammock::LobbyWorld::kTestInviteLobby);
+
+    check("a second test invite replaces the card rather than stacking another",
+          server.send_test_invite(session, kFriendId) && snapshot_of(session).invites.size() == 1u);
+    check("somebody who is not a friend cannot be played",
+          !server.send_test_invite(session, kSoloId + 1u));
+
+    check("accepting the card is the same answer a real invite gets",
+          server.accept_invite(session, lobby));
+    check("and the card is gone", snapshot_of(session).invites.empty());
+
+    // The target was told the invite and then its acceptance; its next call is what carries
+    // both, exactly as it would if a second client had sent the invitation.
+    check("the target's next call is answered",
+          exchange(client, call_message("SteamAPI_GetHSteamUser", 2), reply));
+    const Json* events = steammock::json_member(reply, "events");
+    bool saw_invite = false;
+    bool saw_join_request = false;
+    if (events != nullptr && events->is_array())
+    {
+        for (const Json& event : *events)
+        {
+            const Json* name = steammock::json_member(event, "event");
+            if (name == nullptr || !name->is_string())
+            {
+                continue;
+            }
+            saw_invite = saw_invite || steammock::as_string(*name) == "LobbyInvite_t";
+            saw_join_request =
+                saw_join_request || steammock::as_string(*name) == "GameRichPresenceJoinRequested_t";
+        }
+    }
+    check("the game hears the invite and then its acceptance", saw_invite && saw_join_request);
+
+    // The endpoint names no room, which is the point: the game's parser gets the join
+    // request, and the world has nothing to join, so the run stays where it was.
+    Json join = call_message("SteamAPI_ISteamMatchmaking_JoinLobby", 3);
+    join["args"]["steamIDLobby"] = Json(static_cast<std::int64_t>(lobby));
+    check("the game can ask to join the dummy endpoint", exchange(client, join, reply));
+    check("and no room answers it", answer_of(reply) == "default");
+    check("the live view still has the game in no room", snapshot_of(session).lobby == 0);
+
+    client.close();
+    server.stop();
+}
+
+// The live view's test events: each one changes the state the game will ask about, then
+// delivers the callback the correct flow would have produced.
+void test_the_test_events_the_live_view_sends()
+{
+    std::printf("[:] the live view's test events, without the flow that produces them\n");
+
+    constexpr std::uint64_t kFriendId = 76561198999999999ull;
+    constexpr std::uint64_t kStrangerId = 76561198000000002ull;
+    const char* scenario_text =
+        "{\"profiles\":{"
+        "\"solo\":{\"app_id\":480,\"steam_id\":76561198000000001,\"persona_name\":\"Solo\","
+        "\"friends\":[{\"steam_id\":76561198999999999,\"persona_name\":\"Ada\"}],"
+        "\"achievements\":[{\"name\":\"ACH_ONE\",\"achieved\":false}]}}}";
+
+    Json scenario;
+    if (!steammock::parse(scenario_text, scenario))
+    {
+        check("the test-event scenario parses", false);
+        return;
+    }
+
+    steammock::ServerOptions options;
+    options.port = 0;
+    options.log_level = steammock::LogLevel::error;
+    steammock::Server server(steammock::Dispatcher(scenario), options);
+
+    std::string error;
+    if (!server.start(error))
+    {
+        check("the test-event server binds a free port", false);
+        std::printf("        %s\n", error.c_str());
+        return;
+    }
+
+    steammock::TcpTransport client;
+    Json reply;
+    check("the only game connects", client.connect("127.0.0.1", server.port()) &&
+                                        exchange(client, hello_message("solo"), reply));
+    const Json* session_value = steammock::json_member(reply, "session");
+    const std::string session = session_value != nullptr && session_value->is_string()
+                                    ? steammock::as_string(*session_value)
+                                    : std::string();
+    check("and it is the only session",
+          !session.empty() && wait_until([&server]
+                                         { return server.sessions().size() == 1u; }, 5.0));
+
+    auto snapshot_of = [&server](const std::string& id)
+    {
+        for (const steammock::SessionSnapshot& snapshot : server.sessions())
+        {
+            if (snapshot.id == id)
+            {
+                return snapshot;
+            }
+        }
+        return steammock::SessionSnapshot{};
+    };
+
+    Json create = call_message("SteamAPI_ISteamMatchmaking_CreateLobby", 1);
+    create["args"]["eLobbyType"] = Json(2);
+    create["args"]["cMaxMembers"] = Json(4);
+    check("the game makes a lobby", exchange(client, create, reply));
+
+    const steammock::SessionSnapshot made = snapshot_of(session);
+    const std::uint64_t lobby = made.lobby;
+    check("the game is in the lobby it made",
+          lobby != 0 && made.friends.size() == 1u && !made.friends[0].in_current_lobby);
+
+    check("a friend can be seated in the lobby", server.test_lobby_friend_join(session));
+    check("the snapshot seats them", snapshot_of(session).friends[0].in_current_lobby);
+    check("the friend can leave again", server.test_lobby_friend_leave(session));
+    check("and the snapshot unseats them", !snapshot_of(session).friends[0].in_current_lobby);
+    check("the friend can join again", server.test_lobby_friend_join(session));
+    check("a kick takes the game out of the lobby", server.test_lobby_kick(session));
+    check("the snapshot says it is in no room", snapshot_of(session).lobby == 0);
+    check("and there is no lobby left to test a join against",
+          !server.test_lobby_friend_join(session));
+
+    check("the first achievement is unlocked", server.test_unlock_achievement(session, "ACH_ONE"));
+    const steammock::SessionSnapshot unlocked = snapshot_of(session);
+    check("the snapshot says so",
+          unlocked.achievements.size() == 1u && unlocked.achievements[0].achieved);
+    check("an achievement that is not in the profile is refused",
+          !server.test_unlock_achievement(session, "ACH_NONE"));
+
+    check("Steam can be disconnected", server.test_steam_connection(session, false));
+    check("and reconnected", server.test_steam_connection(session, true));
+
+    check("a friend can ask for a P2P session", server.test_p2p_request(session, kFriendId));
+    check("somebody who is not a friend cannot",
+          !server.test_p2p_request(session, kStrangerId));
+
+    Json screenshot = Json::object();
+    screenshot["event"] = Json("ScreenshotRequested_t");
+    check("an arbitrary event is queued", server.inject_event(session, screenshot));
+    check("an event without a name is refused",
+          !server.inject_event(session, Json::object()));
+
+    check("the target's next call is answered",
+          exchange(client, call_message("SteamAPI_GetHSteamUser", 2), reply));
+    check("the roster callbacks arrived",
+          has_event(reply, "LobbyChatUpdate_t") && has_event(reply, "LobbyDataUpdate_t"));
+    check("the kick arrived", has_event(reply, "LobbyKicked_t"));
+    const Json* kicked = event_named(reply, "LobbyKicked_t");
+    const Json* kicked_in = kicked != nullptr ? steammock::json_member(*kicked, "in") : nullptr;
+    const Json* kicked_lobby =
+        kicked_in != nullptr ? steammock::json_member(*kicked_in, "m_ulSteamIDLobby") : nullptr;
+    const Json* kicked_admin =
+        kicked_in != nullptr ? steammock::json_member(*kicked_in, "m_ulSteamIDAdmin") : nullptr;
+    check("the kick names the room and the friend",
+          kicked_lobby != nullptr && kicked_admin != nullptr &&
+              steammock::as_uint64(*kicked_lobby) == lobby &&
+              steammock::as_uint64(*kicked_admin) == kFriendId);
+    check("the achievement callbacks arrived",
+          has_event(reply, "UserStatsStored_t") && has_event(reply, "UserAchievementStored_t"));
+    check("the connection callbacks arrived",
+          has_event(reply, "SteamServersDisconnected_t") &&
+              has_event(reply, "SteamServersConnected_t"));
+    check("the P2P request arrived", has_event(reply, "P2PSessionRequest_t"));
+    check("the custom event arrived", has_event(reply, "ScreenshotRequested_t"));
+
+    client.close();
+    server.stop();
+}
 // `_stopping` is set before the work begins, so a second caller used to arrive at a
 // guard that was already true, skip it, and close the same sockets and join the same
 // std::thread a second time. A handle closed twice and a thread joined twice are both
@@ -1300,6 +1556,8 @@ int run()
     std::printf("[+] SteamMock server tests\n\n");
     test_what_the_server_saw();
     test_an_invite_waits_for_its_target();
+    test_a_test_invite_needs_no_second_client();
+    test_the_test_events_the_live_view_sends();
     test_four_threads_stop_at_once();
     test_a_run_is_not_restartable();
     test_a_live_override_speaks_first();

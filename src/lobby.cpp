@@ -272,6 +272,21 @@ Json lobby_game_created_payload(const Lobby& lobby)
 // EChatMemberStateChange
 constexpr std::uint32_t kMemberEntered = 0x0001;
 constexpr std::uint32_t kMemberLeft = 0x0002;
+constexpr std::uint32_t kMemberKicked = 0x0008;
+
+// What the target of a kick is told, beside the roster update the other members get.
+Json lobby_kicked_payload(std::uint64_t lobby, std::uint64_t admin, bool due_to_disconnect)
+{
+    Json fields = Json::object();
+    fields["m_ulSteamIDLobby"] = id_value(lobby);
+    fields["m_ulSteamIDAdmin"] = id_value(admin);
+    fields["m_bKickedDueToDisconnect"] = Json(due_to_disconnect);
+
+    Json event = Json::object();
+    event["event"] = Json("LobbyKicked_t");
+    event["in"] = std::move(fields);
+    return event;
+}
 
 // "somebody wants to talk to you": the callback a game answers by accepting the session,
 // which is what a server does before it will serve whoever just knocked.
@@ -480,21 +495,107 @@ bool LobbyWorld::invite_friend(const Session& session, std::uint64_t lobby_id,
     invite.inviter = me;
     invite.inviter_name = session.profile().persona_name;
     invite.lobby = lobby->id;
-    bool replaced = false;
-    for (auto& [waiting_for, waiting] : _invites)
+    queue_invite(invitee, std::move(invite));
+    return true;
+}
+
+bool LobbyWorld::send_test_invite(std::uint64_t invitee, std::uint64_t inviter,
+                                  const std::string& inviter_name, std::int64_t app_id,
+                                  std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    if (invitee == 0 || inviter == 0 || inviter == invitee)
     {
-        if (waiting_for == invitee && waiting.lobby == lobby->id)
+        return false;
+    }
+    // The endpoint is a dummy: the card and the game's own accept path are what the run is
+    // trying, and nothing is expected to join a room behind it.
+    notifications.emplace_back(invitee, lobby_invite_payload(inviter, kTestInviteLobby, app_id));
+    PendingInvite invite;
+    invite.inviter = inviter;
+    invite.inviter_name = inviter_name;
+    invite.lobby = kTestInviteLobby;
+    queue_invite(invitee, std::move(invite));
+    return true;
+}
+
+bool LobbyWorld::test_member_join(std::uint64_t lobby_id, std::uint64_t member_id,
+                                  const std::string& persona,
+                                  std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    Lobby* lobby = find_lobby(lobby_id);
+    if (lobby == nullptr || member_id == 0 || lobby->find_member(member_id) != nullptr)
+    {
+        return false;
+    }
+    LobbyMember member;
+    member.steam_id = member_id;
+    member.persona = persona;
+    member.set("name", persona);
+    lobby->members.push_back(std::move(member));
+    remember_player(member_id, persona);
+    notify_member_change(*lobby, lobby->members.back(), member_id, kMemberEntered, notifications);
+    return true;
+}
+
+bool LobbyWorld::test_member_leave(std::uint64_t lobby_id, std::uint64_t member_id,
+                                   std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    Lobby* lobby = find_lobby(lobby_id);
+    if (lobby == nullptr)
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < lobby->members.size(); ++i)
+    {
+        if (lobby->members[i].steam_id != member_id)
         {
-            waiting = invite;
-            replaced = true;
+            continue;
+        }
+        const LobbyMember leaving = lobby->members[i];
+        lobby->members.erase(lobby->members.begin() + static_cast<std::ptrdiff_t>(i));
+        notify_member_change(*lobby, leaving, member_id, kMemberLeft, notifications);
+        return true;
+    }
+    return false;
+}
+
+bool LobbyWorld::test_member_kick(std::uint64_t lobby_id, std::uint64_t member_id,
+                                  std::uint64_t admin_id,
+                                  std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    Lobby* lobby = find_lobby(lobby_id);
+    const LobbyMember* member = lobby != nullptr ? lobby->find_member(member_id) : nullptr;
+    if (member == nullptr)
+    {
+        return false;
+    }
+    // The roster update goes to everyone still in the room, the target included; the
+    // target also gets the callback that says it was a kick rather than a normal leave.
+    const LobbyMember leaving = *member;
+    notify_member_change(*lobby, leaving, admin_id, kMemberKicked, notifications);
+    notifications.emplace_back(member_id, lobby_kicked_payload(lobby->id, admin_id, false));
+    for (std::size_t i = 0; i < lobby->members.size(); ++i)
+    {
+        if (lobby->members[i].steam_id == member_id)
+        {
+            lobby->members.erase(lobby->members.begin() + static_cast<std::ptrdiff_t>(i));
             break;
         }
     }
-    if (!replaced)
-    {
-        _invites.emplace_back(invitee, std::move(invite));
-    }
     return true;
+}
+
+void LobbyWorld::queue_invite(std::uint64_t invitee, PendingInvite invite)
+{
+    for (auto& [waiting_for, waiting] : _invites)
+    {
+        if (waiting_for == invitee && waiting.lobby == invite.lobby)
+        {
+            waiting = std::move(invite);
+            return;
+        }
+    }
+    _invites.emplace_back(invitee, std::move(invite));
 }
 
 std::vector<PendingInvite> LobbyWorld::invites_for(std::uint64_t steam_id) const
@@ -523,8 +624,9 @@ bool LobbyWorld::accept_invite(std::uint64_t invitee, std::uint64_t lobby,
         _invites.erase(it);
         // The room may have gone away while the invitation sat there. There is nothing
         // left to join, so accepting it tells the game nothing rather than inventing a
-        // room to send it to.
-        if (find_lobby(lobby) == nullptr)
+        // room to send it to - unless it names the test endpoint, where the dummy room is
+        // the point and the join request is what exercises the game's own accept path.
+        if (lobby != kTestInviteLobby && find_lobby(lobby) == nullptr)
         {
             return false;
         }
