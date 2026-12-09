@@ -309,6 +309,41 @@ void test_what_is_written()
     check("an array member is written element by element",
           event_written.find("value.m_ids[i] = static_cast<std::uint32_t>(steammock::as_uint64("
                              "list[i]));") != std::string::npos);
+
+    // A member whose type is a structure the file declares: one of them is an object, and an
+    // array of them is a JSON array of objects, each written field by field. No layout this tree
+    // carries has either yet - its ten array members are all arithmetic - so the text is what
+    // says the shape is carried rather than left as zeroes.
+    steammock::Interfaces structured;
+    const std::string structured_document =
+        "{\"structures\":[{\"name\":\"Item_t\",\"size\":8,"
+        "\"members\":[[\"uint32\",\"m_id\"],[\"float\",\"m_weight\"]]},"
+        "{\"name\":\"Bag_t\",\"size\":24,"
+        "\"members\":[[\"Item_t\",\"m_item\"],[\"Item_t\",\"m_items[2]\"]]}],"
+        "\"events\":[{\"name\":\"BagEvent_t\",\"size\":16,\"callback\":1235,"
+        "\"members\":[[\"Item_t\",\"m_items[2]\"]]}],"
+        "\"interfaces\":[{\"name\":\"ISteamUser\",\"version\":\"SteamUser020\","
+        "\"slots\":[[\"Fill\",\"bool\",[[\"pBag\",\"Bag_t\",\"out\"]]],"
+        "[\"GetSteamID\",\"uint64\"]]}]}";
+    if (!reads(structured_document, structured, error))
+    {
+        check("the structured document reads", false);
+        return;
+    }
+    const std::string nested = steammock::render_api_interfaces(structured);
+    check("an array of a declared structure is a list of objects, one element at a time",
+          nested.find("const Json& item = list[i];") != std::string::npos &&
+              nested.find("i < sizeof(value.m_items) / sizeof(value.m_items[0])") !=
+                  std::string::npos);
+    check("  and each element is filled with that structure's own members",
+          nested.find("steammock::json_member(item, \"m_id\")") != std::string::npos &&
+              nested.find("value.m_items[i].m_id = static_cast<std::uint32_t>("
+                          "steammock::as_uint64(*field1));") != std::string::npos);
+    check("a structure inside a structure is the object its members are read from",
+          nested.find("steammock::json_member(fields, \"m_item\")") != std::string::npos &&
+              nested.find("steammock::json_member(*field, \"m_id\")") != std::string::npos &&
+              nested.find("target->m_item.m_id = static_cast<std::uint32_t>("
+                          "steammock::as_uint64(*field1));") != std::string::npos);
 }
 
 // And what it writes for a buffer the caller owns, which is the half of a call the arguments
@@ -460,6 +495,30 @@ void test_document()
                      one_version,
                  layouts, error));
     check("  and it says the size is what it cannot use", error.find("size") != std::string::npos);
+
+    // A member can name a structure the file declares - see member_type - and only one declared
+    // before the one that names it. A member of a type declared later is a member of an
+    // incomplete type in the generated file, and one of a structure's own type is an ABI no
+    // compiler can lay out, so both are refused here rather than in the file's compiler.
+    check("a member that names a structure declared after it is refused",
+          !reads("{\"structures\": [{\"name\": \"Bag_t\", \"size\": 8, "
+                 "\"members\": [[\"Item_t\", \"m_items[1]\"]]}, "
+                 "{\"name\": \"Item_t\", \"size\": 8, \"members\": [[\"float\", \"x\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("  and it says which member it is and what is wrong with it",
+          error.find("m_items") != std::string::npos &&
+              error.find("declares before") != std::string::npos);
+    check("a structure that names itself is refused the same way",
+          !reads("{\"structures\": [{\"name\": \"Bag_t\", \"size\": 8, "
+                 "\"members\": [[\"Bag_t\", \"m_bags[1]\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("a member whose type names nothing is still refused",
+          !reads("{\"structures\": [{\"name\": \"Bag_t\", \"size\": 8, "
+                 "\"members\": [[\"Missing_t\", \"m_items[1]\"]]}], " +
+                     one_version,
+                 layouts, error));
 
     // The version's own name is what an unrecorded call name is derived from.
     check("two versions, named by their own interfaces",

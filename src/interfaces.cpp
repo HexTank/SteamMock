@@ -73,7 +73,13 @@ bool named_kind(const std::string& kind) noexcept { return kind == "value" || ki
 // The C++ type a member of a structure is declared as. The layouts name members
 // the way the SDK headers do, which is a scalar, or an enum - and an enum is an
 // int, which is the rule the sizes in the file follow.
-bool member_type(const std::string& declared, std::string& out, std::string& error)
+//
+// A member can also name a structure the file declares - a structure inside a
+// structure, or an array of them - and `structures` is those names. The
+// declaration it lands on is the name itself, because that is how a game reads
+// the member: no wire kind stands for a structure's bytes.
+bool member_type(const std::string& declared, const std::set<std::string>& structures,
+                 std::string& out, std::string& error)
 {
     static const KindInfo kMembers[] = {
         {"bool", "bool"},
@@ -99,6 +105,11 @@ bool member_type(const std::string& declared, std::string& out, std::string& err
     if (declared.size() > 1 && declared[0] == 'E' && declared[1] >= 'A' && declared[1] <= 'Z')
     {
         out = "std::int32_t";
+        return true;
+    }
+    if (structures.count(declared) != 0u)
+    {
+        out = declared;
         return true;
     }
     error = "the member type '" + declared + "' has no declaration - the file has to record " +
@@ -183,18 +194,43 @@ std::string commented(const std::string& text)
     return out;
 }
 
+// The structures this file declares, by name - what a member that names one is looked up in.
+using StructureIndex = std::map<std::string, const InterfaceStructure*>;
+
+// How deep a member is written through: a structure inside a structure, and an array of them
+// inside that. The file's own rule that a member names a structure declared before the one it is
+// in (Interfaces::from_json) is what makes that finite; this is what keeps a layouts file that
+// reached render_api_interfaces another way from nesting the generator rather than itself.
+inline constexpr int kMaxMemberDepth = 8;
+
+// A name a write at this nesting depth uses. The outermost keeps the names a generated write has
+// always had - `field`, `list`, `i`, `item` - and a deeper one is numbered, because a member
+// written inside a member is another scope holding the same names and -Wshadow is an error in
+// this build.
+std::string at_depth(const char* name, int depth)
+{
+    return depth == 0 ? std::string(name) : std::string(name) + std::to_string(depth);
+}
+
 // One member of a structure, written from the field of that name - and one expression for the
 // two places that need it, because it is the same question twice: a field of this kind, into a
 // member of that declaration. A payload being filled (`value.m_x`, from a `fields` object) and
 // a structure a call fills in through the caller's pointer (`target->m_x`, from `value`) differ
 // only in the two expressions, which is why they are parameters.
 //
-// False means there was nothing to write: a member the wire cannot carry field by field.
-// A fixed string is text; an array of arithmetic elements is a JSON array written one
-// element at a time; anything else is left as the caller had it.
-bool push_member_write(const std::string& cpp, const std::string& member, const std::string& fields,
+// False means there was nothing to write: a member the wire cannot carry field by field. A fixed
+// string is text; an array of arithmetic elements is a JSON array written one element at a time;
+// a member whose type is a structure this file declares is an object, and an array of one a JSON
+// array of objects, each written field by field through this same function - `structures` is
+// what a member's type is looked up in and `depth` is which level of that nesting it is.
+// Anything else is left as the caller had it.
+bool push_member_write(const StructureIndex& structures, int depth, const std::string& cpp,
+                       const std::string& member, const std::string& fields,
                        const std::string& target, std::vector<std::string>& out)
 {
+    const auto structure = structures.find(cpp);
+    const bool nested_structure = structure != structures.end() && depth < kMaxMemberDepth;
+    const std::string field = at_depth("field", depth);
     if (member.find('[') != std::string::npos)
     {
         const std::string key = member.substr(0, member.find('['));
@@ -202,41 +238,106 @@ bool push_member_write(const std::string& cpp, const std::string& member, const 
         // connect string is the one payload member this file has to carry. `std::int8_t` is the
         // signed spelling, so it is the `char[N]` of the two, and it is also what the layouts give
         // a `char[]` member.
-        if (cpp != "std::int8_t")
+        if (cpp == "std::int8_t")
         {
-            // An array of anything else travels as a JSON array, one element per entry.
-            // Only arithmetic members have a scalar reader here; a future array of a
-            // structure is still left zeroed rather than filled with a cast.
-            const bool unsigned_integer =
-                cpp.compare(0, 9, "std::uint") == 0 || cpp == "std::size_t";
-            const bool signed_integer = cpp.compare(0, 8, "std::int") == 0;
-            const bool real = cpp == "float" || cpp == "double";
-            const bool boolean = cpp == "bool";
-            if (!unsigned_integer && !signed_integer && !real && !boolean)
-            {
-                return false;
-            }
+            out.push_back("    if (const Json* " + field + " = steammock::json_member(" + fields +
+                          ", " + literal(key) + ")) {");
+            out.push_back("        steammock::text_fit(reinterpret_cast<char*>(" + target + key +
+                          "), sizeof(" + target + key + "), steammock::as_string(*" + field + "));");
+            out.push_back("    }");
+            return true;
+        }
+        // An array of anything else travels as a JSON array, one element per entry.
+        const bool unsigned_integer = cpp.compare(0, 9, "std::uint") == 0 || cpp == "std::size_t";
+        const bool signed_integer = cpp.compare(0, 8, "std::int") == 0;
+        const bool real = cpp == "float" || cpp == "double";
+        const bool boolean = cpp == "bool";
+        const std::string loop = at_depth("i", depth);
+        const std::string bound =
+            "sizeof(" + target + key + ") / sizeof(" + target + key + "[0])";
+        if (unsigned_integer || signed_integer || real || boolean)
+        {
             const char* read = boolean            ? "as_bool"
                                : real             ? "as_double"
                                : unsigned_integer ? "as_uint64"
                                                   : "as_int64";
-            out.push_back("    if (const Json* field = steammock::json_member(" + fields + ", " +
-                          literal(key) + ")) {");
-            out.push_back("        const Json& list = *field;");
-            out.push_back("        if (list.is_array()) {");
-            out.push_back("            for (std::size_t i = 0; i < list.size() && i < sizeof(" +
-                          target + key + ") / sizeof(" + target + key + "[0]); ++i) {");
-            out.push_back("                " + target + key + "[i] = static_cast<" + cpp +
-                          ">(steammock::" + read + "(list[i]));");
+            out.push_back("    if (const Json* " + field + " = steammock::json_member(" + fields +
+                          ", " + literal(key) + ")) {");
+            out.push_back("        const Json& " + at_depth("list", depth) + " = *" + field + ";");
+            out.push_back("        if (" + at_depth("list", depth) + ".is_array()) {");
+            out.push_back("            for (std::size_t " + loop + " = 0; " + loop + " < " +
+                          at_depth("list", depth) + ".size() && " + loop + " < " + bound + "; ++" +
+                          loop + ") {");
+            out.push_back("                " + target + key + "[" + loop + "] = static_cast<" + cpp +
+                          ">(steammock::" + read + "(" + at_depth("list", depth) + "[" + loop +
+                          "]));");
             out.push_back("            }");
             out.push_back("        }");
             out.push_back("    }");
             return true;
         }
-        out.push_back("    if (const Json* field = steammock::json_member(" + fields + ", " +
-                      literal(key) + ")) {");
-        out.push_back("        steammock::text_fit(reinterpret_cast<char*>(" + target + key +
-                      "), sizeof(" + target + key + "), steammock::as_string(*field));");
+        if (!nested_structure)
+        {
+            return false;
+        }
+        // A structure: every entry of the list is an object whose members are that structure's,
+        // and they are written into the element at the same index - the same question one level
+        // down, which is why this is this function again rather than a cast.
+        const std::string element = at_depth("item", depth);
+        std::vector<std::string> writes;
+        bool wrote = false;
+        for (const auto& declared_member : structure->second->members)
+        {
+            wrote = push_member_write(structures, depth + 1, declared_member.first,
+                                      declared_member.second, element,
+                                      target + key + "[" + loop + "].", writes) ||
+                    wrote;
+        }
+        if (!wrote)
+        {
+            return false;
+        }
+        out.push_back("    if (const Json* " + field + " = steammock::json_member(" + fields +
+                      ", " + literal(key) + ")) {");
+        out.push_back("        const Json& " + at_depth("list", depth) + " = *" + field + ";");
+        out.push_back("        if (" + at_depth("list", depth) + ".is_array()) {");
+        out.push_back("            for (std::size_t " + loop + " = 0; " + loop + " < " +
+                      at_depth("list", depth) + ".size() && " + loop + " < " + bound + "; ++" +
+                      loop + ") {");
+        out.push_back("                const Json& " + element + " = " + at_depth("list", depth) +
+                      "[" + loop + "];");
+        for (const std::string& line : writes)
+        {
+            out.push_back("            " + line); // one element's writes are the loop's body
+        }
+        out.push_back("            }");
+        out.push_back("        }");
+        out.push_back("    }");
+        return true;
+    }
+    if (nested_structure)
+    {
+        // One structure inside another: the field is the object that structure's members are
+        // read from, and the pointer that holds it is this level's `field`.
+        std::vector<std::string> writes;
+        bool wrote = false;
+        for (const auto& declared_member : structure->second->members)
+        {
+            wrote = push_member_write(structures, depth + 1, declared_member.first,
+                                      declared_member.second, "*" + field,
+                                      target + member + ".", writes) ||
+                    wrote;
+        }
+        if (!wrote)
+        {
+            return false;
+        }
+        out.push_back("    if (const Json* " + field + " = steammock::json_member(" + fields +
+                      ", " + literal(member) + ")) {");
+        for (const std::string& line : writes)
+        {
+            out.push_back("    " + line);
+        }
         out.push_back("    }");
         return true;
     }
@@ -253,10 +354,10 @@ bool push_member_write(const std::string& cpp, const std::string& member, const 
     {
         read = "as_uint64";
     }
-    out.push_back("    if (const Json* field = steammock::json_member(" + fields + ", " +
+    out.push_back("    if (const Json* " + field + " = steammock::json_member(" + fields + ", " +
                   literal(member) + ")) {");
     out.push_back("        " + target + member + " = static_cast<" + cpp + ">(steammock::" + read +
-                  "(*field));");
+                  "(*" + field + "));");
     out.push_back("    }");
     return true;
 }
@@ -774,9 +875,11 @@ bool read_slot(const Json& row, const std::string& interface_name,
 
 // The structures and the events are read the same way - a name, the size the
 // layouts were imported with, and the members that size is made of - so one
-// reader serves both. `what` is only there to name the thing in an error.
+// reader serves both. `what` is only there to name the thing in an error, and
+// `structures` is the names a member can name a structure by - see member_type.
 bool read_layouts(const Json& document, const char* key, const char* what,
-                  std::vector<InterfaceStructure>& out, std::string& error)
+                  const std::set<std::string>& structures, std::vector<InterfaceStructure>& out,
+                  std::string& error)
 {
     const Json* entries = json_member(document, key);
     if (entries == nullptr || !entries->is_array())
@@ -815,7 +918,7 @@ bool read_layouts(const Json& document, const char* key, const char* what,
             }
             const std::string type = as_string(declared[0]);
             std::string cpp;
-            if (!member_type(type, cpp, error))
+            if (!member_type(type, structures, cpp, error))
             {
                 error = where + " (" + layout.name + "): " + error;
                 return false;
@@ -870,10 +973,64 @@ bool Interfaces::from_json(const Json& document, Interfaces& out, std::string& e
         }
     }
 
-    if (!read_layouts(document, "structures", "structure", parsed._structures, error) ||
-        !read_layouts(document, "events", "event", parsed._events, error))
+    // The structures' names, read before their members are: a member can name one of these
+    // quite as well as it can name a wire kind - see member_type - and the reader cannot
+    // answer whether a name is one until it has all of them.
+    //
+    // Read leniently here and strictly by read_layouts below, which is what has to refuse a
+    // declaration with no name: this only has to know which names exist.
+    std::set<std::string> structures_named;
+    if (const Json* structures = json_member(document, "structures");
+        structures != nullptr && structures->is_array())
+    {
+        for (const Json& entry : *structures)
+        {
+            if (const Json* name = json_member(entry, "name");
+                name != nullptr && name->is_string())
+            {
+                structures_named.insert(as_string(*name));
+            }
+        }
+    }
+
+    if (!read_layouts(document, "structures", "structure", structures_named, parsed._structures,
+                      error) ||
+        !read_layouts(document, "events", "event", structures_named, parsed._events, error))
     {
         return false;
+    }
+
+    // And the order the file declares them in is the order they are written in, so a member
+    // that names a structure has to name one declared before the structure it is in - a
+    // forward reference is a member of a type the generated file has not declared yet, and a
+    // structure that named itself would be an ABI no compiler can lay out.
+    //
+    // A payload is written after every structure, so any of them may name one. Nothing names a
+    // payload: a callback's payload is not a field of anything.
+    for (std::size_t index = 0; index < parsed._structures.size(); ++index)
+    {
+        const InterfaceStructure& structure = parsed._structures[index];
+        for (const auto& declared_member : structure.members)
+        {
+            if (structures_named.count(declared_member.first) == 0u)
+            {
+                continue;
+            }
+            bool declared_before = false;
+            for (std::size_t before = 0; before < index && !declared_before; ++before)
+            {
+                declared_before = parsed._structures[before].name == declared_member.first;
+            }
+            if (declared_before)
+            {
+                continue;
+            }
+            error = "structures[" + std::to_string(index) + "] (" + structure.name +
+                    "): the member '" + declared_member.second + "' is a " + declared_member.first +
+                    ", and a member has to name a structure the file declares before the one it "
+                    "is in";
+            return false;
+        }
     }
 
     // Every payload carries the SDK's id for its callback as well as its size, and
@@ -1021,6 +1178,15 @@ std::string render_api_interfaces(const Interfaces& interfaces)
     // through a pointer needs the trait below to have a store, and one that is only ever reported
     // must not have one (an unused member write is a warning here, and a warning is an error).
     const std::set<std::string> written = written_structures(interfaces);
+
+    // The structures by name, which is what a member that names one is written from: the same
+    // list the declarations above are written from, so a name a member uses is a type this file
+    // has already declared.
+    StructureIndex structures;
+    for (const InterfaceStructure& structure : interfaces.structures())
+    {
+        structures.emplace(structure.name, &structure);
+    }
 
     // -----------------------------------------------------------------------
     //  The pools.
@@ -1205,8 +1371,8 @@ std::string render_api_interfaces(const Interfaces& interfaces)
         bool writes = false;
         for (const auto& declared_member : structure.members)
         {
-            writes = push_member_write(declared_member.first, declared_member.second, "fields",
-                                       "target->", body) ||
+            writes = push_member_write(structures, 0, declared_member.first,
+                                       declared_member.second, "fields", "target->", body) ||
                      writes;
         }
         out.push_back("void store_" + structure.name + "(" + structure.name +
@@ -1493,8 +1659,9 @@ std::string render_api_interfaces(const Interfaces& interfaces)
     // -----------------------------------------------------------------------
     //  Written off the wire and into the game's own callback object, so the bytes
     //  have to be the game's layout - which is what the assertions above are for.
-    //  An array of arithmetic elements is written one element at a time; one whose
-    //  element this file cannot marshal field by field is left zeroed.
+    //  An array of arithmetic elements is written one element at a time, and an
+    //  array of a structure this file declares the same way, each element filled
+    //  field by field from its own object; anything else is left zeroed.
     if (!interfaces.events().empty())
     {
         out.push_back(
@@ -1506,7 +1673,9 @@ std::string render_api_interfaces(const Interfaces& interfaces)
             "//  Written into the game's own callback object, so the bytes are the ones the");
         out.push_back(
             "//  SDK's struct has - which is what the assertions above check. An arithmetic");
-        out.push_back("//  array is written element by element; anything else is left zeroed.");
+        out.push_back(
+            "//  array is written element by element, and so is an array of a structure - one");
+        out.push_back("//  field at a time of each element; anything else is left zeroed.");
         out.push_back("");
 
         for (const InterfaceEvent& event : interfaces.events())
@@ -1518,8 +1687,8 @@ std::string render_api_interfaces(const Interfaces& interfaces)
             bool reads = false;
             for (const auto& declared_member : event.members)
             {
-                reads = push_member_write(declared_member.first, declared_member.second, "fields",
-                                          "value.", body) ||
+                reads = push_member_write(structures, 0, declared_member.first,
+                                          declared_member.second, "fields", "value.", body) ||
                         reads;
             }
             out.push_back("void fill_" + event.name + "(const Json& " +

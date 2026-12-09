@@ -229,9 +229,11 @@ A structure has a `Kind<>` trait like any other type, so it could be reported an
 set. A structure named by an out-parameter gains one method, `store`, and the generated file gains a
 `store_<Structure>(<Structure>*, const Json&)` that writes the declared members field by field, with
 the same expression a callback payload is filled by. An array of arithmetic elements is written one
-element at a time from a JSON array. A member the wire cannot carry field by field, such as an array
-of structures or a `void *`, is left as the caller had it rather than zeroed, because that memory
-belongs to the game.
+element at a time from a JSON array. A member whose type is a structure the file declares is written
+from a JSON object, and an array of one from a JSON array of objects, each element field by field -
+so a layouts file can nest one structure in another as long as it declares the inner one first. A
+member the wire cannot carry field by field, such as a `void *`, is left as the caller had it rather
+than zeroed, because that memory belongs to the game.
 
 ### A buffer and its length
 
