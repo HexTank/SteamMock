@@ -300,7 +300,7 @@ if(STEAMMOCK_BUILD_TESTS)
     # The server itself: a real port, a real connection through the stub's own
     # transport, and the snapshots and summary a live view would draw.
     add_executable(test_server tests/test_server.cpp)
-    target_link_libraries(test_server PRIVATE steammock_backend)
+    target_link_libraries(test_server PRIVATE steammock_backend sqlite3)
     add_test(NAME server COMMAND test_server)
 
     # The state file: the schema, the rule that decides whether a stored value or the

@@ -25,9 +25,12 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <sqlite3.h>
 
 #include "bridge/client.hpp"
 #include "bridge/json_read.hpp"
@@ -1414,6 +1417,108 @@ const Json* out_member(const Json& reply, const char* field)
     return steammock::json_member(*out_object, field);
 }
 
+// SQL of this test's own, the way a person at a prompt would run it. The state file is a
+// database on purpose, so the failure path is reached through the same door.
+bool run_sql(const std::string& path, const char* sql)
+{
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) !=
+        SQLITE_OK)
+    {
+        if (db != nullptr)
+        {
+            sqlite3_close_v2(db);
+        }
+        return false;
+    }
+    const int status = sqlite3_exec(db, sql, nullptr, nullptr, nullptr);
+    sqlite3_close_v2(db);
+    return status == SQLITE_OK;
+}
+
+void test_a_state_write_failure_is_reported_once()
+{
+    std::printf("[:] a state write that fails is reported once\n");
+
+    Json scenario;
+    if (!steammock::parse(kStateScenario, scenario))
+    {
+        check("the test scenario parses", false);
+        return;
+    }
+    const std::filesystem::path state =
+        std::filesystem::temp_directory_path() / "steammock-test-state-failure.sqlite";
+    std::error_code ignored;
+    std::filesystem::remove(state, ignored);
+    std::filesystem::remove(state.string() + "-wal", ignored);
+    std::filesystem::remove(state.string() + "-shm", ignored);
+
+    std::vector<std::string> messages;
+    std::mutex messages_mutex;
+    steammock::ServerOptions options;
+    options.port = 0;
+    options.log_level = steammock::LogLevel::error;
+    options.state = state.string();
+    options.log = [&](steammock::LogLevel, const std::string& message)
+    {
+        const std::scoped_lock lock(messages_mutex);
+        messages.push_back(message);
+    };
+    steammock::Server server(steammock::Dispatcher(scenario), options);
+
+    std::string error;
+    if (!server.start(error))
+    {
+        check("the server binds a free port", false);
+        std::printf("        %s\n", error.c_str());
+        return;
+    }
+
+    steammock::TcpTransport client;
+    Json reply;
+    if (!client.connect("127.0.0.1", server.port()) || !exchange(client, hello_message(), reply))
+    {
+        check("a client is attached", false);
+        server.stop();
+        return;
+    }
+
+    auto write_deaths = [&](std::int64_t seq, int value)
+    {
+        Json set_stat = call_message("SteamAPI_ISteamUserStats_SetStat", seq);
+        Json args = Json::object();
+        args["pchName"] = Json("Deaths");
+        args["nData"] = Json(value);
+        set_stat["args"] = std::move(args);
+        return exchange(client, set_stat, reply) && answer_of(reply) == "handled";
+    };
+
+    check("a stat is written before the table goes away", write_deaths(1, 9));
+    check("the stat table can be dropped behind the server",
+          run_sql(state.string(), "DROP TABLE profile_stat;"));
+    check("a write that fails still answers the game", write_deaths(2, 10));
+    check("and so does the one after it", write_deaths(3, 11));
+
+    int reports = 0;
+    {
+        const std::scoped_lock lock(messages_mutex);
+        for (const std::string& message : messages)
+        {
+            if (message.find("stopped accepting writes") != std::string::npos)
+            {
+                ++reports;
+            }
+        }
+    }
+    check("the backend reported the failure exactly once", reports == 1);
+
+    client.close();
+    server.stop();
+    std::filesystem::remove(state, ignored);
+    std::filesystem::remove(state.string() + "-wal", ignored);
+    std::filesystem::remove(state.string() + "-shm", ignored);
+}
+
 void test_state_survives_a_run()
 {
     std::printf("[:] what one run writes, the next run is handed\n");
@@ -1567,6 +1672,7 @@ int run()
     test_a_stalled_backend_costs_each_queued_caller();
     test_a_megabyte_goes_either_way();
     test_the_history_is_a_window();
+    test_a_state_write_failure_is_reported_once();
     test_state_survives_a_run();
 
     if (g_failures == 0)
