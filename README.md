@@ -71,43 +71,78 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
 
 ## The live view
 
-* **Games.** Each running game, the profile it was matched to, and whether it is still connected. Two
-  copies of one game run at once, each with its own session and its own row.
-* **Calls.** The filter box narrows the two lists. **by function** counts the calls, most-called
-  first, which stays readable when a game polls one call every frame. **live** is the call-by-call
-  list, where `via` says where each answer came from and `ms` says how long it took. **config** is
-  the one thing here you *set* rather than read: an override, an answer a call gives from then on
-  whatever the scenario and the worlds would say. It is one row per call the stub exports, grouped
-  under the interface that declares it, with each answer editable where it stands, so a call the game
-  has not reached yet has a row to edit too. Each row shows the call's own signature beside its name,
-  which is what tells two overloads of one method apart, and the filter searches that as well as the
-  name. The `for` list beside it is which game the entries you set answer for: `every game`, or one of
-  the run's identities, which is how a single client is made to fail a call while the rest carry on.
-  The entries a scenario's own `overrides` block declares are drawn here too, marked as the file's.
-  A name several slots share would carry the number of them,
-  because a C function cannot be overloaded and an override on it covers all of them; with the imports
-  this tree carries, four names are shared by two slots. `answers now` is what this run saw the call
-  give, the filter narrows 1,125 rows, and `set only` reads back what is in force. An entry is a
-  `scripted` entry, so `ret`, `out` and `then` mean here what they mean in a scenario file; Enter sets
-  it, and an empty box takes it off. An answer set this way needs no restart, and is recorded as
-  `via: live`.
-* **Overlay.** Each game gets its own overlay window, placed over that game's frame the way Steam's
-  is, and Shift+Tab acts on whichever game has focus - two clients run two overlays, each over its
-  own window. It opens the page the game asked Steam for - friends, achievements, stats, a web or
-  store page, or an invite dialog - and Shift+Tab or **Close** closes it. The friends list sends one
-  invite when a friend is picked, instead of inviting everybody a game has. That invite waits on
-  the target: its overlay pops open over it with **Accept** and **Decline**, and accepting sends the
-  join request a real client would so the game joins through its own parser. The live view's
-  **Game state** panel sends the same invitation from the room that game is standing in. The game
-  is told the overlay activated and deactivated through `GameOverlayActivated_t`.
-* **Game state.** Who the game thinks it is talking to: app id, Steam id, persona, language, and the
-  stats and achievements it has been told about. When the game is in a lobby, this is also where the
-  live view invites another identity from the run into it. A **Send test invite** control plays the
-  profile's first friend instead, so the card and the accept path can be tried with a single game
-  attached; the invitation names a dummy endpoint rather than a real lobby. **Test events** emits the
-  target-side callbacks a game normally waits for - achievement stored, friend joined/left/kicked,
-  Steam disconnected/reconnected, a P2P request - and updates the state the game will ask about
-  afterwards. A custom event box takes any callback name and its `in` fields.
+The window is three panels and a log. Each game also gets an overlay window of its own, drawn where
+Steam's would be. [development.md](docs/development.md) says what each control makes the backend do.
+
+### Games
+
+One row per game attached, with its executable, pid, matched profile, and whether it is still
+connected. Two copies of one game run at once, each with its own session and its own row. A game that
+has gone stays in the list, dimmed, because its calls are still in the history.
+
+### Calls
+
+A filter box narrows the two lists below it, and three tabs say what the list is.
+
+* **by function** counts the calls, most-called first, which stays readable when a game polls one call
+  every frame.
+* **live** is the call-by-call list, where `via` says where each answer came from and `ms` says how
+  long it took.
+* **config** is the one thing here you *set* rather than read: an override, an answer a call gives
+  from then on whatever the scenario and the worlds would say.
+
+**config** is one row per call the stub exports, grouped under the interface that declares it, and
+every answer is editable where it stands, so a call the game has not reached yet has a row to edit
+too. Each row shows the call's own signature beside its name, which is what tells two overloads of
+one method apart, and the filter searches that as well as the name. With the imports this tree
+carries, the filter has 1,125 rows to narrow. The entries a scenario's own `overrides` block declares
+are drawn here too, marked as the file's.
+
+Each entry carries three things worth knowing.
+
+* The **`for`** list is which game it answers for: `every game`, or one of the run's identities, which
+  is how a single client is made to fail a call while the rest carry on.
+* The entry is a `scripted` entry, so `ret`, `out` and `then` mean here what they mean in a scenario
+  file. Enter sets it and an empty box takes it off, with no restart, and the run records it as
+  `via: live`. `answers now` is what this run saw the call give, and `set only` reads back what is in
+  force.
+* A name several slots share carries the number of them, because a C function cannot be overloaded and
+  an override on it covers all of them. With the imports this tree carries, four names are shared by
+  two slots.
+
+### Game state
+
+Who the game thinks it is talking to: app id, Steam id, persona, language, and the stats and
+achievements it has been told about. When the game is in a lobby, this is also where the live view
+invites another identity from the run into it.
+
+* **Send test invite** plays the profile's first friend instead, so the card and the accept path can
+  be tried with a single game attached. The invitation names a dummy endpoint rather than a real
+  lobby.
+* **Test events** emits the target-side callbacks a game normally waits for - achievement stored,
+  friend joined, left or kicked, Steam disconnected and reconnected, a P2P request - and updates the
+  state the game will ask about afterwards.
+* A custom event box takes any callback name and its `in` fields.
+
+### The overlay window
+
+The overlay is a window of its own rather than a panel: each game gets one, placed over that game's
+frame the way Steam's is, so two clients run two overlays, each over its own window.
+
+* Shift+Tab acts on whichever game has focus, and opens or closes that game's overlay. **Close** does
+  the same.
+* It opens the page the game asked Steam for: friends, achievements, stats, a web or store page, or an
+  invite dialog.
+* The friends list sends one invite when a friend is picked, instead of inviting everybody a game has.
+  That invite waits on the target, whose overlay pops open over it with **Accept** and **Decline**.
+  Accepting sends the join request a real client would, so the game joins through its own parser.
+* The **Game state** panel sends the same invitation, from the room that game is standing in.
+* The game is told the overlay activated and deactivated through `GameOverlayActivated_t`.
+
+### Log
+
+The server's own log lines, as the window receives them. The panel follows the end unless you scroll
+back.
 
 ## Where to read more
 
