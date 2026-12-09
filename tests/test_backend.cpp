@@ -1694,6 +1694,25 @@ void test_who_sent_a_packet()
     check("and it is the guest's, unchanged",
           remote_of(then_the_guest) == kGuestId && text_of(then_the_guest.out, "pubDest") == "5e");
 
+    // A closed session is a new session when it opens again: the target is asked to
+    // accept a packet from this peer rather than being treated as somebody already met.
+    constexpr std::uint64_t kThirdId = 76561198000000003ull;
+    ask(host, "SteamAPI_ISteamNetworking_SendP2PPacket",
+        send(kThirdId, "7a", LobbyWorld::kCustomerHSteamUser));
+    check("a first packet asks the target to accept the session",
+          told.size() == 1 && told[0].first == kThirdId &&
+              text_of(told[0].second, "event") == "P2PSessionRequest_t");
+
+    Json close = Json::object();
+    close["steamIDRemote"] = Json(static_cast<std::int64_t>(kThirdId));
+    close["hSteamUser"] = Json(static_cast<std::int64_t>(LobbyWorld::kCustomerHSteamUser));
+    ask(host, "SteamAPI_ISteamNetworking_CloseP2PSessionWithUser", close);
+    ask(host, "SteamAPI_ISteamNetworking_SendP2PPacket",
+        send(kThirdId, "7b", LobbyWorld::kCustomerHSteamUser));
+    check("after closing, the next packet asks again",
+          told.size() == 1 && told[0].first == kThirdId &&
+              text_of(told[0].second, "event") == "P2PSessionRequest_t");
+
     // The auth handshake has two halves and both have to be answered: a game server asking
     // about a player, and a player asking about the peer it is about to play with. Each is
     // promised its answer as a ValidateAuthTicketResponse_t callback rather than as the

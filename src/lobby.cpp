@@ -1,5 +1,6 @@
 #include "bridge/lobby.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -1470,11 +1471,30 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
         return true;
     }
 
-    if (call == kAcceptP2PSession || call == kCloseP2PSession)
+    if (call == kAcceptP2PSession)
     {
-        // Nothing here refuses a peer or holds a session open. A packet either reaches the
-        // game it was addressed to or it does not, and Steam's session bookkeeping is not
-        // something a run has to model to be believed.
+        // Accepting is the game's answer; the world already queued the packet, so there is
+        // no session bookkeeping to change here.
+        out = from_lobby(Json(true));
+        return true;
+    }
+
+    if (call == kCloseP2PSession)
+    {
+        // Closing a session forgets that the two ends have met. A later send is a new
+        // session to Steam, so the target is asked to accept it again rather than being
+        // treated as somebody this run has already heard from.
+        const std::uint64_t remote = id_member(args, "steamIDRemote");
+        const std::uint64_t local =
+            endpoint_of(me, static_cast<std::int32_t>(int_member(args, "hSteamUser", 0)));
+        _contacts.erase(
+            std::remove_if(_contacts.begin(), _contacts.end(),
+                           [&](const std::pair<std::uint64_t, std::uint64_t>& contact)
+                           {
+                               return (contact.first == local && contact.second == remote) ||
+                                      (contact.first == remote && contact.second == local);
+                           }),
+            _contacts.end());
         out = from_lobby(Json(true));
         return true;
     }
