@@ -437,14 +437,42 @@ bool LeaderboardWorld::answer(const Session& session, const std::string& call, c
         else if (request == kDataRequestGlobalAroundUser)
         {
             const std::int32_t mine = board->rank_of(me);
-            if (mine > 0)
+            const std::int32_t total = static_cast<std::int32_t>(board->rows.size());
+            if (mine > 0 && total > 0)
             {
-                for (const auto& row : board->rows)
+                // The range is an offset from the player, but a window that runs off the
+                // end of the board is slid back rather than truncated. Steam keeps the
+                // requested count where it can, which is what a menu drawing a page
+                // around the player expects.
+                std::int64_t low = static_cast<std::int64_t>(mine) + start;
+                std::int64_t high = static_cast<std::int64_t>(mine) + end;
+                std::int64_t count = high >= low ? high - low + 1 : 0;
+                if (count > total)
                 {
-                    const std::int32_t offset = row.global_rank - mine;
-                    if (offset >= start && offset <= end)
+                    count = total;
+                }
+                if (count > 0)
+                {
+                    if (low < 1)
                     {
-                        selected.push_back(row);
+                        high += 1 - low;
+                        low = 1;
+                    }
+                    if (high > total)
+                    {
+                        low -= high - total;
+                        high = total;
+                    }
+                    if (low < 1)
+                    {
+                        low = 1;
+                    }
+                    for (const auto& row : board->rows)
+                    {
+                        if (row.global_rank >= low && row.global_rank <= high)
+                        {
+                            selected.push_back(row);
+                        }
                     }
                 }
             }

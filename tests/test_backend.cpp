@@ -1452,6 +1452,19 @@ void test_the_boards()
               steammock::as_int64(*field_of(host_read_only, "m_bScoreChanged")) == 0 &&
               steammock::as_int64(*field_of(host_read_only, "m_nGlobalRankNew")) == 1);
 
+    // The guest is second of two. Asking for its own row and the one after it would run
+    // off the bottom, so Steam slides the window back and still returns the requested
+    // two rows.
+    Json around = of_board;
+    around["eLeaderboardDataRequest"] = Json(1); // global around user
+    around["nRangeStart"] = Json(0);
+    around["nRangeEnd"] = Json(1);
+    const Answer around_rows =
+        ask(guest, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntries", around);
+    const Json* around_count = field_of(around_rows, "m_cEntryCount");
+    check("a window around the last player slides back instead of truncating",
+          around_count != nullptr && steammock::as_int64(*around_count) == 2);
+
     // Now the menu's own read: a range of global ranks, top first, and a row out of it.
     Json download = of_board;
     download["eLeaderboardDataRequest"] = Json(0); // global
