@@ -33,6 +33,7 @@
 #include <sqlite3.h>
 
 #include "bridge/client.hpp"
+#include "bridge/defaults.hpp"
 #include "bridge/json_read.hpp"
 #include "bridge/log.hpp"
 #include "bridge/protocol.hpp"
@@ -1306,6 +1307,25 @@ void test_a_megabyte_goes_either_way()
 // It drives the real constant rather than a test-only window size, which is why it makes
 // 20,001 calls through a socket and takes a few seconds: a check on the edge of the actual
 // history is worth more than a fast one on an edge no run has.
+void test_environment_numbers()
+{
+    std::printf("[:] the number a port or timeout may carry\n");
+
+    unsigned value = 0;
+    check("a timeout at the ceiling is accepted",
+          steammock::parse_number("600000", 600000, value) && value == 600000);
+    check("one above the ceiling is not", !steammock::parse_number("600001", 600000, value));
+    check("zero is a number", steammock::parse_number("0", 600000, value) && value == 0);
+    check("a port at its own ceiling is accepted",
+          steammock::parse_number("65535", 65535, value) && value == 65535);
+    check("text is not a number", !steammock::parse_number("30s", 600000, value));
+    check("an empty string is not a number", !steammock::parse_number("", 600000, value));
+    check("leading zeroes still name the number",
+          steammock::parse_number("00050990", 65535, value) && value == 50990);
+    check("a number too long for the accumulator is refused",
+          !steammock::parse_number("999999999999999999999", 600000, value));
+}
+
 void test_the_history_is_a_window()
 {
     std::printf("[:] the history in memory has an edge, and the positions stay absolute\n");
@@ -1671,6 +1691,7 @@ int run()
     test_a_connect_is_bounded_by_its_timeout();
     test_a_stalled_backend_costs_each_queued_caller();
     test_a_megabyte_goes_either_way();
+    test_environment_numbers();
     test_the_history_is_a_window();
     test_a_state_write_failure_is_reported_once();
     test_state_survives_a_run();
