@@ -464,8 +464,9 @@ bool InventoryWorld::answer(const Session& session, const std::string& call, con
     if (call == kCheckResultSteamID)
     {
         const Result* result = find_result(handle_member(args));
-        out = from_inventory(
-            Json(result != nullptr && result->owner == id_member(args, "steamIDExpected")));
+        const bool owned = result != nullptr && result->owner == me &&
+                           result->owner == id_member(args, "steamIDExpected");
+        out = from_inventory(Json(owned));
         return true;
     }
 

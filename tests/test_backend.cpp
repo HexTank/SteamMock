@@ -2063,6 +2063,10 @@ void test_the_items()
     check("  and not to anybody else",
           !steammock::as_bool(
               ask(player, "SteamAPI_ISteamInventory_CheckResultSteamID", check_args).ret));
+    check_args["steamIDExpected"] = Json(kPlayerId);
+    check("  and another player cannot check it, even with the owner's id",
+          !steammock::as_bool(
+              ask(stranger, "SteamAPI_ISteamInventory_CheckResultSteamID", check_args).ret));
 
     // A handle the run never handed out has no list behind it - and one that belongs to another
     // player's inventory is the same answer, whatever the reader's own id is.
