@@ -551,6 +551,7 @@ bool LobbyWorld::test_member_leave(std::uint64_t lobby_id, std::uint64_t member_
     const LobbyMember leaving = *member;
     erase_member(*lobby, member_id);
     notify_member_change(*lobby, leaving, member_id, kMemberLeft, notifications);
+    prune_empty_lobbies();
     return true;
 }
 
@@ -570,6 +571,7 @@ bool LobbyWorld::test_member_kick(std::uint64_t lobby_id, std::uint64_t member_i
     notify_member_change(*lobby, leaving, admin_id, kMemberKicked, notifications);
     notifications.emplace_back(member_id, lobby_kicked_payload(lobby->id, admin_id, false));
     erase_member(*lobby, member_id);
+    prune_empty_lobbies();
     return true;
 }
 
@@ -665,6 +667,7 @@ bool LobbyWorld::session_disconnected(
         notify_member_change(lobby, leaving, steam_id, kMemberDisconnected, notifications);
         removed = true;
     }
+    prune_empty_lobbies();
     return removed;
 }
 
@@ -872,12 +875,30 @@ bool LobbyWorld::erase_member(Lobby& lobby, std::uint64_t member_id)
         if (lobby.owner == member_id)
         {
             // Steam hands the room to somebody still in it. With nobody left there is
-            // no owner to name; the empty room stays until the run ends.
+            // no owner to name; the caller prunes the empty room after announcing it.
             lobby.owner = lobby.members.empty() ? 0 : lobby.members.front().steam_id;
         }
         return true;
     }
     return false;
+}
+
+void LobbyWorld::prune_empty_lobbies()
+{
+    for (auto lobby = _lobbies.begin(); lobby != _lobbies.end();)
+    {
+        if (!lobby->members.empty())
+        {
+            ++lobby;
+            continue;
+        }
+        const std::uint64_t dead = lobby->id;
+        _invites.erase(std::remove_if(_invites.begin(), _invites.end(),
+                                      [dead](const std::pair<std::uint64_t, PendingInvite>& entry)
+                                      { return entry.second.lobby == dead; }),
+                       _invites.end());
+        lobby = _lobbies.erase(lobby);
+    }
 }
 
 void LobbyWorld::notify_member_change(
@@ -1030,6 +1051,7 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
             const LobbyMember leaving = *member;
             erase_member(*lobby, me);
             notify_member_change(*lobby, leaving, me, kMemberLeft, notifications);
+            prune_empty_lobbies();
         }
         out = from_lobby(Json(true));
         return true;

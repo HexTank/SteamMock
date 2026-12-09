@@ -215,6 +215,11 @@ class LobbyWorld
     // Every leave, kick and disconnect goes through here, so the invariant lives once.
     bool erase_member(Lobby& lobby, std::uint64_t member_id);
 
+    // A room nobody is in is not a room a browser should find. It is removed with any
+    // invitations that still name it, after the removal that emptied it has been
+    // announced to whoever was left to hear it.
+    void prune_empty_lobbies();
+
     // Files the card a target's overlay draws, replacing one it already has for the same
     // room rather than stacking a second prompt.
     void queue_invite(std::uint64_t invitee, PendingInvite invite);

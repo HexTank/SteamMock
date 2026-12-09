@@ -1303,6 +1303,12 @@ void test_the_lobbies_a_run_holds()
           world.session_disconnected(kGuestId, gone));
     check("and leaves no room behind", world.lobby_of(kGuestId) == 0);
 
+    const Answer after_empty = ask(host, "SteamAPI_ISteamMatchmaking_RequestLobbyList",
+                                   Json::object());
+    const Json* empty_count = field_of(after_empty, "m_nLobbiesMatching");
+    check("and a browser does not list the empty room",
+          empty_count != nullptr && steammock::as_int64(*empty_count) == 0);
+
     // A room the run has never seen is not one it will invent: the world has no
     // opinion, which leaves the scenario and the session their say about it.
     Answer unheard;
