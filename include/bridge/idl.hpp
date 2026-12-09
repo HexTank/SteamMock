@@ -69,7 +69,7 @@ class Idl
     std::vector<IdlCall> _calls;
 };
 
-std::string render_api_stub(const Idl& idl);
+std::string render_api_stub(const Idl& idl, const Interfaces& interfaces);
 std::string render_exports_def(const Idl& idl);
 // `interfaces` is what says which interface each flat name belongs to, and how many slots one
 // version of it gives the method - which is how an overload is visible in a table that can only

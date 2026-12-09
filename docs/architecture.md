@@ -202,6 +202,10 @@ A game reaches these objects one of two ways, and the stub helps only with the f
   its siblings. Those are slots like any other whose version-string argument names what they return,
   so a declined one is answered with our object for that string, the same fallback
   `SteamInternal_CreateInterface` has.
+* A flat accessor such as `SteamAPI_SteamUser_v023` asks the backend first. A declined one falls back
+  to our object for the version its name carries, which is how a C binding reaches an interface
+  without an inline accessor. `SteamAPI_SteamGameServerUGC_v015` is the game-server spelling of the
+  same rule: the layout file is what resolves the name to `STEAMUGC_INTERFACE_VERSION015`.
 
 `SteamworksExample.exe` takes both routes: with `SteamAPI_Init` scripted true it collects its
 interfaces, polls its controller through them, and exits on what the backend told it instead of

@@ -204,8 +204,60 @@ std::string signature(const IdlCall& call)
     return returns + " STEAMMOCK_CALL " + call.name + "(" + params + ")";
 }
 
+// A flat accessor is named after one interface version: `SteamAPI_SteamUser_v023`
+// asks for `SteamUser023`. The name alone is not quite enough for the game-server
+// variants - `SteamAPI_SteamGameServerUGC_v015` names `ISteamUGC`'s 015 layout - so
+// the layouts in hand are what turns the name into the string the object is for.
+std::string flat_accessor_version(const std::string& name, const Interfaces& interfaces)
+{
+    const std::string prefix = "SteamAPI_";
+    if (name.rfind(prefix, 0) != 0)
+    {
+        return std::string();
+    }
+    const std::size_t version_at = name.rfind("_v");
+    if (version_at == std::string::npos || version_at < prefix.size())
+    {
+        return std::string();
+    }
+    const std::string suffix = name.substr(version_at + 2);
+    if (suffix.size() != 3u ||
+        !std::all_of(suffix.begin(), suffix.end(),
+                     [](char ch)
+                     { return std::isdigit(static_cast<unsigned char>(ch)) != 0; }))
+    {
+        return std::string();
+    }
+    const std::string accessor = name.substr(prefix.size(), version_at - prefix.size());
+    std::vector<std::string> candidates{"I" + accessor};
+    const std::string game_server = "SteamGameServer";
+    if (accessor.rfind(game_server, 0) == 0)
+    {
+        const std::string tail = accessor.substr(game_server.size());
+        if (!tail.empty())
+        {
+            candidates.push_back("ISteam" + tail);
+        }
+    }
+    for (const InterfaceVersion& version : interfaces.versions())
+    {
+        if (std::find(candidates.begin(), candidates.end(), version.name) == candidates.end())
+        {
+            continue;
+        }
+        if (version.version.size() >= suffix.size() &&
+            version.version.compare(version.version.size() - suffix.size(), suffix.size(), suffix) ==
+                0)
+        {
+            return version.version;
+        }
+    }
+    return std::string();
+}
+
 // The body of one trampoline: build the arguments, ask, fall back.
-void render_body(const IdlCall& call, std::vector<std::string>& out)
+void render_body(const IdlCall& call, std::vector<std::string>& out,
+                 const std::string& flat_version)
 {
     const bool returns_void = call.returns == "void";
 
@@ -378,6 +430,15 @@ void render_body(const IdlCall& call, std::vector<std::string>& out)
                           " = steammock::context_init(" + call.params[0].name + ", \"" +
                           call.name + "\");");
         }
+        out.push_back("        }");
+    }
+    else if (!flat_version.empty())
+    {
+        // A flat accessor names the version it wants, so a backend that has no opinion
+        // still hands the game an object whose vtable is ours.
+        out.push_back("        if (" + result_name + " == nullptr) {");
+        out.push_back(std::string("            ") + result_name +
+                      " = steammock::interface_object(\"" + flat_version + "\", 0);");
         out.push_back("        }");
     }
     out.push_back("    } catch (...) {");
@@ -801,7 +862,7 @@ bool Idl::load_file(const std::string& path, Idl& out, std::string& error)
 //  The generated files
 // ---------------------------------------------------------------------------
 
-std::string render_api_stub(const Idl& idl)
+std::string render_api_stub(const Idl& idl, const Interfaces& interfaces)
 {
     bool needs_synth = false;
     bool needs_empty_string = false;
@@ -815,7 +876,10 @@ std::string render_api_stub(const Idl& idl)
         // the context fallback, or only hooks, generated a stub that does not compile -
         // and the surface read here is not the only one this is built from (see
         // tools/steamworks_sdk_import.py).
-        needs_synth = needs_synth || !call.fallback.empty() || !call.hook.empty();
+        const bool flat_accessor =
+            call.params.empty() && call.returns == "opaque_ptr" &&
+            !flat_accessor_version(call.name, interfaces).empty();
+        needs_synth = needs_synth || !call.fallback.empty() || !call.hook.empty() || flat_accessor;
         // A string a call *returns* is what reaches for the empty text: it is the value a
         // game reads when nobody answered (`reply_cstring(reply, kEmptyString)`). A string
         // it takes goes through arg_cstring and never reads the constant - and an unused
@@ -854,7 +918,11 @@ std::string render_api_stub(const Idl& idl)
     {
         out.push_back("// " + call.name);
         out.push_back("STEAMMOCK_EXPORT " + signature(call) + " {");
-        render_body(call, out);
+        const std::string flat_version =
+            call.params.empty() && call.returns == "opaque_ptr"
+                ? flat_accessor_version(call.name, interfaces)
+                : std::string();
+        render_body(call, out, flat_version);
         out.push_back("}");
         out.push_back("");
     }

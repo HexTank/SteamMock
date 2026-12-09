@@ -272,7 +272,8 @@ int run(int argc, char** argv)
     }
 
     const std::vector<std::pair<std::string, std::string>> outputs = {
-        {join_path(root, "src/generated/api_stub.cpp"), steammock::render_api_stub(idl)},
+        {join_path(root, "src/generated/api_stub.cpp"),
+         steammock::render_api_stub(idl, interfaces)},
         {join_path(root, "src/generated/steam_api_exports.def"),
          steammock::render_exports_def(idl)},
         {join_path(root, "src/generated/api_surface.cpp"),

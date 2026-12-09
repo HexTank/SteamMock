@@ -293,7 +293,7 @@ if(STEAMMOCK_BUILD_TESTS)
     # Reading the interface layouts: the row format, and what it refuses. The
     # generator is the only thing between a hand edit and a vtable a game reads
     # the wrong way, so what it accepts is pinned here rather than assumed.
-    add_executable(test_interfaces tests/test_interfaces.cpp src/interfaces.cpp)
+    add_executable(test_interfaces tests/test_interfaces.cpp src/interfaces.cpp src/idl.cpp)
     target_link_libraries(test_interfaces PRIVATE steammock_core)
     add_test(NAME interfaces COMMAND test_interfaces)
 

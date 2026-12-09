@@ -514,9 +514,10 @@ int32 overload of `ISteamUserStats::GetStat` first, every shipping `steam_api.dl
 wrapper for that name to the second slot, and a client compiled from the headers reaches the int32
 overload exactly where the header declares it. Those wrappers describe the objects the DLL's own flat
 accessors hand out, which is a layer the bridge never touches, because the flat accessors it exports
-are answered by the backend rather than by an object of Valve's. A wrapper that disagrees with the
-header was therefore reported rather than followed. For 1.51, 827 agreed, 24 forwarded elsewhere, 1
-could not be read, and 10 names were not in the DLL at all.
+ask the backend first and a declined one falls back to our object for the version its name carries,
+rather than to an object of Valve's. A wrapper that disagrees with the header was therefore reported
+rather than followed. For 1.51, 827 agreed, 24 forwarded elsewhere, 1 could not be read, and 10 names
+were not in the DLL at all.
 
 Two generations that declare the same version string were folded together, newest winning, and the
 difference is written down here because a version string is meant to name one ABI:

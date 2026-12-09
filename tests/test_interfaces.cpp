@@ -17,6 +17,7 @@
 #include <exception>
 #include <string>
 
+#include "bridge/idl.hpp"
 #include "bridge/interfaces.hpp"
 #include "bridge/json_read.hpp"
 
@@ -371,6 +372,39 @@ void test_what_is_written_for_a_buffer()
               values.find("BufferLength") == std::string::npos);
 }
 
+void test_flat_accessor_fallback()
+{
+    std::printf("[:] a flat accessor names its interface version\n");
+
+    steammock::Interfaces layouts;
+    std::string error;
+    if (!reads("{\"interfaces\":[{\"name\":\"ISteamUser\",\"version\":\"SteamUser023\","
+               "\"slots\":[[\"GetSteamID\",\"uint64\"]]}]}",
+               layouts, error))
+    {
+        check("the flat-accessor layout reads", false);
+        return;
+    }
+    steammock::Json surface;
+    if (!steammock::parse(
+            "{\"surface\":\"test\",\"calls\":[{\"name\":\"SteamAPI_SteamUser_v023\","
+            "\"returns\":\"opaque_ptr\",\"params\":[]}]}",
+            surface))
+    {
+        check("the flat-accessor surface parses", false);
+        return;
+    }
+    steammock::Idl idl;
+    if (!steammock::Idl::from_json(surface, idl, error))
+    {
+        check("the flat-accessor surface reads", false);
+        return;
+    }
+    const std::string stub = steammock::render_api_stub(idl, layouts);
+    check("a flat accessor falls back to the version its name carries",
+          stub.find("steammock::interface_object(\"SteamUser023\", 0)") != std::string::npos);
+}
+
 void test_document()
 {
     std::printf("[:] the document\n");
@@ -458,6 +492,7 @@ int main()
         test_refusals();
         test_what_is_written();
         test_what_is_written_for_a_buffer();
+        test_flat_accessor_fallback();
         test_document();
 
         if (g_failures == 0)
