@@ -75,6 +75,17 @@ inline void close_socket(socket_t handle) noexcept
     (void)closesocket(handle);
 }
 
+// Bound a blocking send the way the server's reader already bounds its receive. A peer
+// that stops reading fills the send window, and without this the worker parks in `send`
+// forever; `stop()` then joins it forever. One second is far longer than a loopback
+// write needs and short enough that a stopped run still stops.
+inline void set_send_timeout(socket_t handle, unsigned milliseconds) noexcept
+{
+    const DWORD timeout = milliseconds;
+    (void)setsockopt(handle, SOL_SOCKET, SO_SNDTIMEO,
+                     reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+}
+
 // Sends everything or nothing: a partial frame desyncs the stream for every call
 // that follows it on this connection, so a short write is a failure here rather
 // than something the caller has to finish.

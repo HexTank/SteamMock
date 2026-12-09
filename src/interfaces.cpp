@@ -189,23 +189,50 @@ std::string commented(const std::string& text)
 // a structure a call fills in through the caller's pointer (`target->m_x`, from `value`) differ
 // only in the two expressions, which is why they are parameters.
 //
-// False means there was nothing to write: a member the wire cannot carry in one field, an
-// array, is left as the caller had it, and the caller is told so.
+// False means there was nothing to write: a member the wire cannot carry field by field.
+// A fixed string is text; an array of arithmetic elements is a JSON array written one
+// element at a time; anything else is left as the caller had it.
 bool push_member_write(const std::string& cpp, const std::string& member, const std::string& fields,
                        const std::string& target, std::vector<std::string>& out)
 {
     if (member.find('[') != std::string::npos)
     {
+        const std::string key = member.substr(0, member.find('['));
         // An array of char-sized elements is text: the SDK writes a fixed string that way, and a
         // connect string is the one payload member this file has to carry. `std::int8_t` is the
         // signed spelling, so it is the `char[N]` of the two, and it is also what the layouts give
-        // a `char[]` member. Every other array stays zeroed, which is what the generated comment
-        // promises: the wire has no single field for a list.
+        // a `char[]` member.
         if (cpp != "std::int8_t")
         {
-            return false;
+            // An array of anything else travels as a JSON array, one element per entry.
+            // Only arithmetic members have a scalar reader here; a future array of a
+            // structure is still left zeroed rather than filled with a cast.
+            const bool unsigned_integer =
+                cpp.compare(0, 9, "std::uint") == 0 || cpp == "std::size_t";
+            const bool signed_integer = cpp.compare(0, 8, "std::int") == 0;
+            const bool real = cpp == "float" || cpp == "double";
+            const bool boolean = cpp == "bool";
+            if (!unsigned_integer && !signed_integer && !real && !boolean)
+            {
+                return false;
+            }
+            const char* read = boolean            ? "as_bool"
+                               : real             ? "as_double"
+                               : unsigned_integer ? "as_uint64"
+                                                  : "as_int64";
+            out.push_back("    if (const Json* field = steammock::json_member(" + fields + ", " +
+                          literal(key) + ")) {");
+            out.push_back("        const Json& list = *field;");
+            out.push_back("        if (list.is_array()) {");
+            out.push_back("            for (std::size_t i = 0; i < list.size() && i < sizeof(" +
+                          target + key + ") / sizeof(" + target + key + "[0]); ++i) {");
+            out.push_back("                " + target + key + "[i] = static_cast<" + cpp +
+                          ">(steammock::" + read + "(list[i]));");
+            out.push_back("            }");
+            out.push_back("        }");
+            out.push_back("    }");
+            return true;
         }
-        const std::string key = member.substr(0, member.find('['));
         out.push_back("    if (const Json* field = steammock::json_member(" + fields + ", " +
                       literal(key) + ")) {");
         out.push_back("        steammock::text_fit(reinterpret_cast<char*>(" + target + key +
@@ -1466,8 +1493,8 @@ std::string render_api_interfaces(const Interfaces& interfaces)
     // -----------------------------------------------------------------------
     //  Written off the wire and into the game's own callback object, so the bytes
     //  have to be the game's layout - which is what the assertions above are for.
-    //  A member the wire cannot carry in one field, an array, is left zeroed: a
-    //  payload that needs one needs a rule this does not have yet.
+    //  An array of arithmetic elements is written one element at a time; one whose
+    //  element this file cannot marshal field by field is left zeroed.
     if (!interfaces.events().empty())
     {
         out.push_back(
@@ -1478,8 +1505,8 @@ std::string render_api_interfaces(const Interfaces& interfaces)
         out.push_back(
             "//  Written into the game's own callback object, so the bytes are the ones the");
         out.push_back(
-            "//  SDK's struct has - which is what the assertions above check. A member the");
-        out.push_back("//  wire cannot carry in one field is left zeroed.");
+            "//  SDK's struct has - which is what the assertions above check. An arithmetic");
+        out.push_back("//  array is written element by element; anything else is left zeroed.");
         out.push_back("");
 
         for (const InterfaceEvent& event : interfaces.events())

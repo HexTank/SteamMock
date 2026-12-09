@@ -292,6 +292,22 @@ void test_what_is_written()
     const std::string plain = steammock::render_api_interfaces(reported);
     check("a structure nothing fills in gets no store",
           plain.find("store_Motion_t") == std::string::npos);
+
+    steammock::Interfaces event;
+    const std::string event_document =
+        "{\"events\":[{\"name\":\"TestEvent_t\",\"size\":12,\"callback\":1234,"
+        "\"members\":[[\"uint32\",\"m_ids[3]\"]]}],"
+        "\"interfaces\":[{\"name\":\"ISteamUser\",\"version\":\"SteamUser020\","
+        "\"slots\":[[\"GetSteamID\",\"uint64\"]]}]}";
+    if (!reads(event_document, event, error))
+    {
+        check("the array event document reads", false);
+        return;
+    }
+    const std::string event_written = steammock::render_api_interfaces(event);
+    check("an array member is written element by element",
+          event_written.find("value.m_ids[i] = static_cast<std::uint32_t>(steammock::as_uint64("
+                             "list[i]));") != std::string::npos);
 }
 
 // And what it writes for a buffer the caller owns, which is the half of a call the arguments

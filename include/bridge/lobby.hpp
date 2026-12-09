@@ -206,6 +206,10 @@ class LobbyWorld
     Lobby* find_lobby(std::uint64_t id) noexcept;
     const LobbyMember* find_member_anywhere(std::uint64_t steam_id) const noexcept;
 
+    // Removes one member and keeps the room's owner pointing at somebody still in it.
+    // Every leave, kick and disconnect goes through here, so the invariant lives once.
+    bool erase_member(Lobby& lobby, std::uint64_t member_id);
+
     // Files the card a target's overlay draws, replacing one it already has for the same
     // room rather than stacking a second prompt.
     void queue_invite(std::uint64_t invitee, PendingInvite invite);

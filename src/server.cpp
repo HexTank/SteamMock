@@ -28,6 +28,11 @@ using socket_io::socket_t;
 // not woken for nothing, short enough that stopping the server is over in a moment.
 constexpr long kReadSliceMicroseconds = 200 * 1000;
 
+// How long an accepted connection may block in a send. The reader has its slice above;
+// this is the write side's equivalent, so stop() cannot wait forever on a peer that has
+// stopped reading.
+constexpr unsigned kSendTimeoutMs = 1000;
+
 // k_EResultOK: what a stored stat or achievement reports when it went in.
 constexpr std::int64_t kResultOK = 1;
 
@@ -1014,6 +1019,7 @@ void Server::accept_loop(std::uintptr_t listener)
                 continue;
             }
             reported_error = 0;
+            socket_io::set_send_timeout(client, kSendTimeoutMs);
 
             std::scoped_lock lock(_mutex);
             if (_stopping.load(std::memory_order_acquire))

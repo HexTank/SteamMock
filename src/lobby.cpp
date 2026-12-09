@@ -205,13 +205,13 @@ Json lobby_match_list_payload(std::size_t count)
     return event;
 }
 
-Json lobby_enter_payload(std::uint64_t lobby)
+Json lobby_enter_payload(std::uint64_t lobby, std::int64_t response = 1)
 {
     Json fields = Json::object();
     fields["m_ulSteamIDLobby"] = id_value(lobby);
     fields["m_rgfChatPermissions"] = Json(0);
     fields["m_bLocked"] = Json(false);
-    fields["m_EChatRoomEnterResponse"] = Json(1); // k_EChatRoomEnterResponseSuccess
+    fields["m_EChatRoomEnterResponse"] = Json(response);
 
     Json event = Json::object();
     event["event"] = Json("LobbyEnter_t");
@@ -541,22 +541,15 @@ bool LobbyWorld::test_member_leave(std::uint64_t lobby_id, std::uint64_t member_
                                    std::vector<std::pair<std::uint64_t, Json>>& notifications)
 {
     Lobby* lobby = find_lobby(lobby_id);
-    if (lobby == nullptr)
+    const LobbyMember* member = lobby != nullptr ? lobby->find_member(member_id) : nullptr;
+    if (member == nullptr)
     {
         return false;
     }
-    for (std::size_t i = 0; i < lobby->members.size(); ++i)
-    {
-        if (lobby->members[i].steam_id != member_id)
-        {
-            continue;
-        }
-        const LobbyMember leaving = lobby->members[i];
-        lobby->members.erase(lobby->members.begin() + static_cast<std::ptrdiff_t>(i));
-        notify_member_change(*lobby, leaving, member_id, kMemberLeft, notifications);
-        return true;
-    }
-    return false;
+    const LobbyMember leaving = *member;
+    erase_member(*lobby, member_id);
+    notify_member_change(*lobby, leaving, member_id, kMemberLeft, notifications);
+    return true;
 }
 
 bool LobbyWorld::test_member_kick(std::uint64_t lobby_id, std::uint64_t member_id,
@@ -574,14 +567,7 @@ bool LobbyWorld::test_member_kick(std::uint64_t lobby_id, std::uint64_t member_i
     const LobbyMember leaving = *member;
     notify_member_change(*lobby, leaving, admin_id, kMemberKicked, notifications);
     notifications.emplace_back(member_id, lobby_kicked_payload(lobby->id, admin_id, false));
-    for (std::size_t i = 0; i < lobby->members.size(); ++i)
-    {
-        if (lobby->members[i].steam_id == member_id)
-        {
-            lobby->members.erase(lobby->members.begin() + static_cast<std::ptrdiff_t>(i));
-            break;
-        }
-    }
+    erase_member(*lobby, member_id);
     return true;
 }
 
@@ -853,6 +839,26 @@ void LobbyWorld::drop_packet(std::uint64_t user, std::int32_t hSteamUser, std::i
     packets.erase(packets.begin() + static_cast<std::ptrdiff_t>(at.index));
 }
 
+bool LobbyWorld::erase_member(Lobby& lobby, std::uint64_t member_id)
+{
+    for (std::size_t i = 0; i < lobby.members.size(); ++i)
+    {
+        if (lobby.members[i].steam_id != member_id)
+        {
+            continue;
+        }
+        lobby.members.erase(lobby.members.begin() + static_cast<std::ptrdiff_t>(i));
+        if (lobby.owner == member_id)
+        {
+            // Steam hands the room to somebody still in it. With nobody left there is
+            // no owner to name; the empty room stays until the run ends.
+            lobby.owner = lobby.members.empty() ? 0 : lobby.members.front().steam_id;
+        }
+        return true;
+    }
+    return false;
+}
+
 void LobbyWorld::notify_member_change(
     const Lobby& lobby, const LobbyMember& member, std::uint64_t making_change,
     std::uint32_t state_change, std::vector<std::pair<std::uint64_t, Json>>& notifications) const
@@ -956,6 +962,15 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
         }
         if (lobby->find_member(me) == nullptr)
         {
+            // A full room is refused the way Steam refuses it: the enter payload says
+            // Full and the member is not added. A limit of 0 is "no limit" here.
+            if (lobby->max_members > 0 &&
+                static_cast<std::int64_t>(lobby->members.size()) >= lobby->max_members)
+            {
+                out = from_lobby_calling(id_value(_next_call++),
+                                         lobby_enter_payload(lobby->id, 4));
+                return true;
+            }
             LobbyMember member;
             member.steam_id = me;
             member.persona = session.profile().persona_name;
@@ -989,15 +1004,11 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
         {
             return false;
         }
-        for (std::size_t i = 0; i < lobby->members.size(); ++i)
+        if (const LobbyMember* member = lobby->find_member(me); member != nullptr)
         {
-            if (lobby->members[i].steam_id == me)
-            {
-                const LobbyMember leaving = lobby->members[i];
-                lobby->members.erase(lobby->members.begin() + static_cast<std::ptrdiff_t>(i));
-                notify_member_change(*lobby, leaving, me, kMemberLeft, notifications);
-                break;
-            }
+            const LobbyMember leaving = *member;
+            erase_member(*lobby, me);
+            notify_member_change(*lobby, leaving, me, kMemberLeft, notifications);
         }
         out = from_lobby(Json(true));
         return true;

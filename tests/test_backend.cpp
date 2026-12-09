@@ -1142,7 +1142,7 @@ void test_the_lobbies_a_run_holds()
 
     Json create = Json::object();
     create["eLobbyType"] = Json(2);
-    create["cMaxMembers"] = Json(4);
+    create["cMaxMembers"] = Json(2);
     const Answer created = ask(host, "SteamAPI_ISteamMatchmaking_CreateLobby", create);
     const Json* made = field_of(created, "m_ulSteamIDLobby");
     check("creating a lobby hands one back", made != nullptr && steammock::as_uint64(*made) != 0);
@@ -1232,6 +1232,28 @@ void test_the_lobbies_a_run_holds()
           steammock::as_string(
               ask(host, "SteamAPI_ISteamMatchmaking_GetLobbyMemberData", member_name).ret) ==
               "Guest");
+
+    // A full room refuses the next member with Steam's "full" response, and does not
+    // add them. The third session is only here to ask.
+    Session third = session_for("third", profile_for("Third", 76561198000000003ull));
+    const Answer refused = ask(third, "SteamAPI_ISteamMatchmaking_JoinLobby",
+                               lobby_argument("steamIDLobby", lobby, "full"));
+    const Json* response = field_of(refused, "m_EChatRoomEnterResponse");
+    check("a full lobby refuses the next member",
+          response != nullptr && steammock::as_int64(*response) == 4);
+    check("and the room still has two members",
+          steammock::as_int64(ask(host, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers",
+                                  lobby_argument("steamIDLobby", lobby, "members"))
+                                  .ret) == 2);
+
+    // The owner leaving hands the room to somebody still in it, rather than leaving
+    // GetLobbyOwner naming a player who has gone.
+    ask(host, "SteamAPI_ISteamMatchmaking_LeaveLobby",
+        lobby_argument("steamIDLobby", lobby, "owner leaves"));
+    check("the owner leaving transfers the room",
+          steammock::as_uint64(ask(guest, "SteamAPI_ISteamMatchmaking_GetLobbyOwner",
+                                   lobby_argument("steamIDLobby", lobby, "new owner"))
+                                   .ret) == kGuestId);
 
     // A room the run has never seen is not one it will invent: the world has no
     // opinion, which leaves the scenario and the session their say about it.

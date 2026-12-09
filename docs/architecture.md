@@ -224,9 +224,10 @@ writes names that structure.
 A structure has a `Kind<>` trait like any other type, so it could be reported and defaulted but not
 set. A structure named by an out-parameter gains one method, `store`, and the generated file gains a
 `store_<Structure>(<Structure>*, const Json&)` that writes the declared members field by field, with
-the same expression a callback payload is filled by. A member the wire cannot carry, such as an array
-or a `void *`, is left as the caller had it rather than zeroed, because that memory belongs to the
-game.
+the same expression a callback payload is filled by. An array of arithmetic elements is written one
+element at a time from a JSON array. A member the wire cannot carry field by field, such as an array
+of structures or a `void *`, is left as the caller had it rather than zeroed, because that memory
+belongs to the game.
 
 ### A buffer and its length
 

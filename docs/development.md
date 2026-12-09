@@ -296,6 +296,9 @@ profile the game was matched to. **Stub** means the stub answers without asking 
 **Scripted** means a scenario answers, and nothing is built in. **Declined** means nobody answers, so
 the game gets the value it would see with Steam absent.
 
+A lobby refuses a join past `max_members` with Steam's `Full` response, and an owner who leaves or is
+kicked hands the room to the first member still in it.
+
 The counts come from one run's transcript: two clients, one lobby, one match, a walk through the
 leaderboard menu, and the stats screen. `tools/transcript_timeline.py --rig <dir>` reads a transcript
 back, and grouping the `call` field of every record by the interface in each name reproduces these
