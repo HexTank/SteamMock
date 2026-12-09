@@ -1215,6 +1215,9 @@ void Server::serve_connection(std::uintptr_t client)
         // run does.
         std::scoped_lock lock(_mutex);
         session->set_connected(false);
+        std::vector<std::pair<std::uint64_t, Json>> notifications;
+        _world.session_disconnected(session->profile().steam_id, notifications);
+        deliver_notifications(notifications);
         _inbox.erase(session_id);
     }
     log(LogLevel::info, "game disconnected: " + description + " (" +

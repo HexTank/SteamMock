@@ -197,6 +197,11 @@ class LobbyWorld
     // invites from its game's current room rather than from an overlay dialog's named one.
     std::uint64_t lobby_of(std::uint64_t steam_id) const noexcept;
 
+    // A session has gone without calling LeaveLobby. Every room it was in loses it, the
+    // room is told with a disconnect transition, and ownership moves if it held any.
+    bool session_disconnected(std::uint64_t steam_id,
+                              std::vector<std::pair<std::uint64_t, Json>>& notifications);
+
     // The room behind an id, for a viewer that needs to draw it - the live view's
     // overlay, which asks whether a friend already has a seat before offering to send
     // an invite. Null for a room this run has never seen.

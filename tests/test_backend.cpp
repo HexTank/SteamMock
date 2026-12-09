@@ -860,6 +860,24 @@ void test_scenarios()
     unknown["exe"] = Json("unknown.exe");
     check("an unmatched game gets the default", served_app_id(dispatcher, unknown) == 1);
 
+    // The process id is the rule that tells two copies of one executable apart. It is
+    // the route a scenario uses when the exe name and the profile name cannot help.
+    Json pid_document;
+    check("the pid rule scenario parses",
+          steammock::parse("{\"profiles\":{\"default\":{\"app_id\":1},"
+                           "\"other\":{\"app_id\":2}},"
+                           "\"match\":[{\"pid\":4242,\"profile\":\"other\"}]}",
+                           pid_document));
+    const Dispatcher by_pid(pid_document);
+    Json matching_pid = Json::object();
+    matching_pid["exe"] = Json("same.exe");
+    matching_pid["pid"] = Json(4242);
+    check("a pid rule picks the profile it names", served_app_id(by_pid, matching_pid) == 2);
+    Json other_pid = Json::object();
+    other_pid["exe"] = Json("same.exe");
+    other_pid["pid"] = Json(4243);
+    check("another pid falls through to the default", served_app_id(by_pid, other_pid) == 1);
+
     Json typo_document;
     check("the typo scenario parses",
           steammock::parse("{\"profiles\":{\"default\":{\"app_id\":1}},"
@@ -1246,6 +1264,30 @@ void test_the_lobbies_a_run_holds()
                                   lobby_argument("steamIDLobby", lobby, "members"))
                                   .ret) == 2);
 
+    // A game outside the room cannot write into it, even though a lobby id is public.
+    Answer denied;
+    told.clear();
+    check("a non-member cannot set lobby data",
+          !world.answer(third, "SteamAPI_ISteamMatchmaking_SetLobbyData", named, denied, told));
+    told.clear();
+    check("a non-member cannot publish a game server",
+          !world.answer(third, "SteamAPI_ISteamMatchmaking_SetLobbyGameServer", named, denied,
+                        told));
+
+    // Membership alone is not enough for the room's own data: that is the owner's.
+    told.clear();
+    check("a member who is not the owner cannot set lobby data",
+          !world.answer(guest, "SteamAPI_ISteamMatchmaking_SetLobbyData", named, denied, told));
+
+    Json other_member_data = lobby_argument("steamIDLobby", lobby, "other member data");
+    other_member_data["steamIDUser"] = Json(static_cast<std::int64_t>(kGuestId));
+    other_member_data["pchKey"] = Json("name");
+    other_member_data["pchValue"] = Json("changed");
+    told.clear();
+    check("a member cannot write another member's data",
+          !world.answer(host, "SteamAPI_ISteamMatchmaking_SetLobbyMemberData", other_member_data,
+                        denied, told));
+
     // The owner leaving hands the room to somebody still in it, rather than leaving
     // GetLobbyOwner naming a player who has gone.
     ask(host, "SteamAPI_ISteamMatchmaking_LeaveLobby",
@@ -1254,6 +1296,12 @@ void test_the_lobbies_a_run_holds()
           steammock::as_uint64(ask(guest, "SteamAPI_ISteamMatchmaking_GetLobbyOwner",
                                    lobby_argument("steamIDLobby", lobby, "new owner"))
                                    .ret) == kGuestId);
+
+    // A disconnect is the server's version of a leave: the room loses the player.
+    std::vector<std::pair<std::uint64_t, Json>> gone;
+    check("a disconnect removes the player from the room",
+          world.session_disconnected(kGuestId, gone));
+    check("and leaves no room behind", world.lobby_of(kGuestId) == 0);
 
     // A room the run has never seen is not one it will invent: the world has no
     // opinion, which leaves the scenario and the session their say about it.

@@ -272,6 +272,7 @@ Json lobby_game_created_payload(const Lobby& lobby)
 // EChatMemberStateChange
 constexpr std::uint32_t kMemberEntered = 0x0001;
 constexpr std::uint32_t kMemberLeft = 0x0002;
+constexpr std::uint32_t kMemberDisconnected = 0x0004;
 constexpr std::uint32_t kMemberKicked = 0x0008;
 
 // What the target of a kick is told, beside the roster update the other members get.
@@ -645,6 +646,25 @@ std::uint64_t LobbyWorld::lobby_of(std::uint64_t steam_id) const noexcept
         }
     }
     return 0;
+}
+
+bool LobbyWorld::session_disconnected(
+    std::uint64_t steam_id, std::vector<std::pair<std::uint64_t, Json>>& notifications)
+{
+    bool removed = false;
+    for (Lobby& lobby : _lobbies)
+    {
+        const LobbyMember* member = lobby.find_member(steam_id);
+        if (member == nullptr)
+        {
+            continue;
+        }
+        const LobbyMember leaving = *member;
+        erase_member(lobby, steam_id);
+        notify_member_change(lobby, leaving, steam_id, kMemberDisconnected, notifications);
+        removed = true;
+    }
+    return removed;
 }
 
 const LobbyMember* LobbyWorld::find_member_anywhere(std::uint64_t steam_id) const noexcept
@@ -1068,7 +1088,7 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
     if (call == kSetLobbyData)
     {
         Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
-        if (lobby == nullptr)
+        if (lobby == nullptr || lobby->owner != me)
         {
             return false;
         }
@@ -1135,7 +1155,11 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
             return false;
         }
         const std::uint64_t named = id_member(args, "steamIDUser");
-        LobbyMember* member = lobby->find_member(named != 0 ? named : me);
+        if (named != 0 && named != me)
+        {
+            return false;
+        }
+        LobbyMember* member = lobby->find_member(me);
         if (member == nullptr)
         {
             return false;
@@ -1168,7 +1192,7 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
     if (call == kSetLobbyMemberLimit)
     {
         Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
-        if (lobby == nullptr)
+        if (lobby == nullptr || lobby->owner != me)
         {
             return false;
         }
@@ -1184,9 +1208,11 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
     if (call == kSetLobbyJoinable || call == kSetLobbyType)
     {
         // The room is recorded, but neither of these changes what the run can be
-        // asked: nothing here filters a list or refuses a join yet, and a game that
-        // is told "not joinable" and then joins anyway would be a worse lie.
-        if (find_lobby(id_member(args, "steamIDLobby")) == nullptr)
+        // asked: nothing here filters a list or refuses a join for being unjoinable, and
+        // a game that is told "not joinable" and then joins anyway would be a worse lie.
+        // Only the owner may change the room's own settings.
+        Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
+        if (lobby == nullptr || lobby->owner != me)
         {
             return false;
         }
@@ -1207,7 +1233,7 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
     if (call == kSetLobbyGameServer)
     {
         Lobby* lobby = find_lobby(id_member(args, "steamIDLobby"));
-        if (lobby == nullptr)
+        if (lobby == nullptr || lobby->find_member(me) == nullptr)
         {
             return false;
         }
