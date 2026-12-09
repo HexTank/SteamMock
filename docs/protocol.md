@@ -71,10 +71,9 @@ going to answer it", which is not the same as failing. The stub then returns wha
 with Steam not running, and records the call as unanswered.
 
 An entry in `events` is `{"event": "<callback name>", "in": {...}}`, where `in` carries the payload's
-fields. An entry may also carry `"side": "game server"` or `"side": "client"` when the payload belongs
-to one end of a process that hosts; one without a `side` is the customer's. The stub queues these and
-delivers them through the game's own callback registry, never from inside the call that happened to
-carry them.
+fields. The stub queues these and delivers each one to every callback object registered for that
+event whose `GetCallbackSizeBytes` answer matches the payload size, through the game's own callback
+registry. Delivery never happens from inside the call that happened to carry it.
 
 ### `bye`: stub to backend
 

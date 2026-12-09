@@ -322,7 +322,7 @@ constexpr std::int64_t kMockAuthTicketHandle = 1;
 // which is what it is for a ticket nobody else's account issued.
 constexpr std::int64_t kAuthSessionResponseOk = 0;
 
-Json validate_auth_ticket_payload(std::uint64_t user, const char* side)
+Json validate_auth_ticket_payload(std::uint64_t user)
 {
     Json fields = Json::object();
     fields["m_SteamID"] = id_value(user);
@@ -331,10 +331,6 @@ Json validate_auth_ticket_payload(std::uint64_t user, const char* side)
 
     Json event = Json::object();
     event["event"] = Json("ValidateAuthTicketResponse_t");
-    // Which end asked for this. The two answers to the two BeginAuthSession calls carry the
-    // same fields, so this is the only thing that says which one it is - and the end that
-    // asked is the end whose callback object should hear it: see bridge/protocol.hpp.
-    event["side"] = Json(side);
     event["in"] = std::move(fields);
     return event;
 }
@@ -1384,13 +1380,10 @@ bool LobbyWorld::answer(const Session& session, const std::string& call, const J
         // server finds the player it was waiting for by that id; so does a client, whose
         // auth player would otherwise wait out the game's own ticket timeout and be dropped.
         //
-        // Which of the two asked is carried on the answer, because the end that asked is the
-        // end whose callback object should hear it - and a process that hosts is both ends at
-        // once, with an object registered for each. See bridge/protocol.hpp and, for what the
-        // stub does with it, bridge/synth.hpp.
+        // A process that hosts is both ends at once, with an object registered for each.
+        // The stub calls every object that wants this payload; see bridge/synth.hpp.
         const std::uint64_t user = id_member(args, "steamID");
-        const char* side = call == kBeginAuthSession ? kSideGameServer : kSideClient;
-        notifications.emplace_back(me, validate_auth_ticket_payload(user, side));
+        notifications.emplace_back(me, validate_auth_ticket_payload(user));
         out = from_lobby(Json(kAuthSessionResponseOk));
         return true;
     }

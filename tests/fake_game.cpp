@@ -527,18 +527,11 @@ int run()
     std::printf("forwarded=%lu\n", forwarded);
     std::printf("unhandled=%lu\n", unhandled);
 
-    // --- one callback id, two objects, and which of them hears it -----------
+    // --- one callback id, two objects, and who hears it ---------------------
     // A process that hosts registers ValidateAuthTicketResponse_t on both of its halves -
-    // its game server, and its client once per peer - so one id can have several objects on
-    // it, and which of them is called is the whole of what the registry is for. The answer
-    // to a *game server's* ticket check belongs to the end that asked, whose object is the
-    // first registered because a hosting process's game server comes up before its client
-    // has any peers. A payload that answers nothing in particular - a peer wanting to talk -
-    // belongs to the customer, which is the object registered last.
-    //
-    // Getting the first rule wrong is what leaves a player out of a three-player match: the
-    // ticket comes back validated, the game server is never told, and that player waits out
-    // the game's own 30-second ticket timeout and leaves.
+    // its game server, and its client once per peer - so both objects hear the answer, as
+    // they do under the real SDK. The payload's size is what filters an object registered
+    // for the same id but wanting another payload.
     const auto register_callback = resolve<register_callback_fn>(stub, "SteamAPI_RegisterCallback");
     int server_first = 0;
     int server_second = 0;
