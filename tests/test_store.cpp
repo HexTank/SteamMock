@@ -471,6 +471,45 @@ void test_inventories_come_back_and_the_ids_keep_going()
 
 // --- the file itself, and what a store refuses -----------------------------
 
+void test_a_write_failure_is_recorded()
+{
+    std::printf("[:] a write that fails is recorded, and the rest carries on\n");
+
+    TempState file("write-failure");
+    std::string error;
+    std::unique_ptr<steammock::Store> store = steammock::Store::open(file.path(), error);
+    if (store == nullptr)
+    {
+        check("a state file is made when there is none", false);
+        return;
+    }
+    store->seed(profile_named("hero"));
+    check("a fresh store has no failure", store->error().empty());
+
+    // A write that cannot be prepared is the later failure the docs promise is
+    // recorded rather than thrown. Dropping the table behind the store's back is the
+    // cheapest way to make one happen on the next call.
+    check("a table can be dropped behind the store",
+          run_sql(file.path(), "DROP TABLE profile_stat;"));
+    store->write_stat("hero", "Deaths", 9);
+    const std::string first = store->error();
+    check("the failed write is recorded",
+          !first.empty() && first.find("profile_stat") != std::string::npos);
+
+    store->write_stat("hero", "Deaths", 10);
+    check("the first failure stays the one recorded", store->error() == first);
+
+    // The other tables are still there, so the run continues with what it can keep.
+    store->write_achievement("hero", "ACH_ONE", true);
+    check("a write to another table still succeeds", store->error() == first);
+
+    steammock::Profile merged = profile_named("hero");
+    store->merge_into(merged);
+    check("the rest of the file can still be read",
+          merged.find_achievement("ACH_ONE") != nullptr &&
+              merged.find_achievement("ACH_ONE")->achieved);
+}
+
 void test_the_file_is_kept_the_cheap_way()
 {
     std::printf("[:] the file is kept so that a commit is cheap, and left as one file\n");
@@ -558,6 +597,7 @@ int run()
     test_a_scenario_keeps_its_own_friends_but_the_store_adds();
     test_boards_come_back_ranked();
     test_inventories_come_back_and_the_ids_keep_going();
+    test_a_write_failure_is_recorded();
     test_the_file_is_kept_the_cheap_way();
     test_a_file_that_is_not_a_state_file_is_refused();
 
