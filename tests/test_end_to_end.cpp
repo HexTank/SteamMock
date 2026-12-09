@@ -749,6 +749,67 @@ int run(int argc, char** argv)
     check_flat("the backend logged the game leaving",
                backend.output().find("game disconnected") != std::string::npos);
 
+    // --- the two ways a game's identity is chosen without a match rule ------
+    // A second process can ask for a profile by name. That is what tells two copies of one
+    // executable apart, and it is the path the two-instance rig relies on.
+    if (have_surface)
+    {
+        std::printf("\n[:] a profile asked for by name\n");
+        _putenv_s("STEAMMOCK_PROFILE", "second_game");
+        ChildProcess named_game;
+        if (named_game.start(quote(game_path), error))
+        {
+            const int exit = named_game.wait_for_exit(timeout);
+            const std::map<std::string, std::string> named_values =
+                parse_key_values(named_game.output());
+            check("the game with STEAMMOCK_PROFILE exits cleanly", exit == 0,
+                  "exit " + std::to_string(exit));
+            check("the profile it asked for is the one it got",
+                  value_of(named_values, "steam_id") == "76561198000000002" &&
+                      value_of(named_values, "persona") == "OtherDebugPlayer",
+                  value_of(named_values, "steam_id") + " " + value_of(named_values, "persona"));
+            check("and its app id and language come from that profile",
+                  value_of(named_values, "app_id") == "620" &&
+                      value_of(named_values, "language") == "french",
+                  value_of(named_values, "app_id") + " " + value_of(named_values, "language"));
+        }
+        else
+        {
+            check("the named-profile game can be started", false, error);
+        }
+        _putenv_s("STEAMMOCK_PROFILE", "");
+
+        // With the bridge switched off every call takes the value a game would see with
+        // Steam absent. The backend is still listening; the stub is told not to use it.
+        std::printf("\n[:] STEAMMOCK_OFF\n");
+        _putenv_s("STEAMMOCK_OFF", "1");
+        ChildProcess offline_game;
+        if (offline_game.start(quote(game_path), error))
+        {
+            const int exit = offline_game.wait_for_exit(timeout);
+            const std::map<std::string, std::string> offline_values =
+                parse_key_values(offline_game.output());
+            check("the game with the bridge off exits cleanly", exit == 0,
+                  "exit " + std::to_string(exit));
+            check("no Steam is reported present",
+                  value_of(offline_values, "init") == "false" &&
+                      value_of(offline_values, "is_running") == "false",
+                  value_of(offline_values, "init") + " " + value_of(offline_values, "is_running"));
+            check("and identity is the absent-Steam value",
+                  value_of(offline_values, "steam_id") == "0",
+                  value_of(offline_values, "steam_id"));
+        }
+        else
+        {
+            check("the offline game can be started", false, error);
+        }
+        _putenv_s("STEAMMOCK_OFF", "");
+    }
+    else
+    {
+        std::printf("[:]     skipped: named profiles and STEAMMOCK_OFF need flat exports\n");
+    }
+
     backend.terminate();
 
     // --- the state file, over two runs of one game --------------------------
