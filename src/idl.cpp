@@ -99,32 +99,6 @@ const TypeInfo* find_type(const std::string& name) noexcept
     return nullptr;
 }
 
-// Whether a name can be written where this file writes names: as a C++ identifier
-// (`kParams_<name>` in the surface table), as an export in the .def, and inside the string
-// literals a call travels under (`steammock::invoke("<name>", ...)`, `context_init(...,
-// "<name>")`). An identifier is all three at once, so requiring one is what makes the
-// escaping elsewhere unnecessary rather than merely absent - a name with a quote, a
-// backslash or a space used to be written out raw, and the compiler's complaint about the
-// generated file was the only sign that the surface was the problem.
-bool is_identifier(const std::string& name) noexcept
-{
-    if (name.empty())
-    {
-        return false;
-    }
-    for (std::size_t index = 0; index < name.size(); ++index)
-    {
-        const char ch = name[index];
-        const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                          (ch >= '0' && ch <= '9') || ch == '_';
-        if (!word || (index == 0u && ch >= '0' && ch <= '9'))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 // The stub's own exports, which are not Steam API calls: they exist so the
 // harness can be asked which build is loaded and whether it reached a backend.
 const char* const kDiagnosticExports[] = {"SteamMock_SessionId", "SteamMock_Stats",
@@ -545,6 +519,36 @@ std::vector<std::string> generated_header(const Idl& idl, const char* regenerate
 }
 
 } // namespace
+
+// Whether a name can be written where this file writes names: as a C++ identifier
+// (`kParams_<name>` in the surface table), as an export in the .def, and inside the string
+// literals a call travels under (`steammock::invoke("<name>", ...)`, `context_init(...,
+// "<name>")`). An identifier is all three at once, so requiring one is what makes the
+// escaping elsewhere unnecessary rather than merely absent - a name with a quote, a
+// backslash or a space used to be written out raw, and the compiler's complaint about the
+// generated file was the only sign that the surface was the problem.
+//
+// The layouts reader applies the same rule to the names it writes (see src/interfaces.cpp), which
+// is why this is declared in bridge/idl.hpp and not a helper private to this file: one name, one
+// rule.
+bool is_identifier(const std::string& name) noexcept
+{
+    if (name.empty())
+    {
+        return false;
+    }
+    for (std::size_t index = 0; index < name.size(); ++index)
+    {
+        const char ch = name[index];
+        const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') || ch == '_';
+        if (!word || (index == 0u && ch >= '0' && ch <= '9'))
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 //  The IDL

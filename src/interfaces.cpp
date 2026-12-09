@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "bridge/idl.hpp" // is_identifier: the naming rule both readers write C++ under
+
 namespace steammock
 {
 namespace
@@ -102,14 +104,17 @@ bool member_type(const std::string& declared, const std::set<std::string>& struc
             return true;
         }
     }
-    if (declared.size() > 1 && declared[0] == 'E' && declared[1] >= 'A' && declared[1] <= 'Z')
-    {
-        out = "std::int32_t";
-        return true;
-    }
+    // Before the enum heuristic below, because a structure whose name happens to start with an
+    // E and an uppercase letter is still a structure - and spelling it as an int would be a
+    // declaration the struct's own size assertion catches instead of this reader.
     if (structures.count(declared) != 0u)
     {
         out = declared;
+        return true;
+    }
+    if (declared.size() > 1 && declared[0] == 'E' && declared[1] >= 'A' && declared[1] <= 'Z')
+    {
+        out = "std::int32_t";
         return true;
     }
     error = "the member type '" + declared + "' has no declaration - the file has to record " +
@@ -197,12 +202,6 @@ std::string commented(const std::string& text)
 // The structures this file declares, by name - what a member that names one is looked up in.
 using StructureIndex = std::map<std::string, const InterfaceStructure*>;
 
-// How deep a member is written through: a structure inside a structure, and an array of them
-// inside that. The file's own rule that a member names a structure declared before the one it is
-// in (Interfaces::from_json) is what makes that finite; this is what keeps a layouts file that
-// reached render_api_interfaces another way from nesting the generator rather than itself.
-inline constexpr int kMaxMemberDepth = 8;
-
 // A name a write at this nesting depth uses. The outermost keeps the names a generated write has
 // always had - `field`, `list`, `i`, `item` - and a deeper one is numbered, because a member
 // written inside a member is another scope holding the same names and -Wshadow is an error in
@@ -222,14 +221,16 @@ std::string at_depth(const char* name, int depth)
 // string is text; an array of arithmetic elements is a JSON array written one element at a time;
 // a member whose type is a structure this file declares is an object, and an array of one a JSON
 // array of objects, each written field by field through this same function - `structures` is
-// what a member's type is looked up in and `depth` is which level of that nesting it is.
+// what a member's type is looked up in and `depth` is which level of that nesting it is. That
+// nesting ends, and how much of it one structure may ask for is bounded, because the file may only
+// name a structure it declares earlier and may only total so many writes (see
+// Interfaces::from_json) - so no member can close into a cycle and none can expand without limit.
 // Anything else is left as the caller had it.
 bool push_member_write(const StructureIndex& structures, int depth, const std::string& cpp,
                        const std::string& member, const std::string& fields,
                        const std::string& target, std::vector<std::string>& out)
 {
     const auto structure = structures.find(cpp);
-    const bool nested_structure = structure != structures.end() && depth < kMaxMemberDepth;
     const std::string field = at_depth("field", depth);
     if (member.find('[') != std::string::npos)
     {
@@ -276,7 +277,7 @@ bool push_member_write(const StructureIndex& structures, int depth, const std::s
             out.push_back("    }");
             return true;
         }
-        if (!nested_structure)
+        if (structure == structures.end())
         {
             return false;
         }
@@ -315,7 +316,7 @@ bool push_member_write(const StructureIndex& structures, int depth, const std::s
         out.push_back("    }");
         return true;
     }
-    if (nested_structure)
+    if (structure != structures.end())
     {
         // One structure inside another: the field is the object that structure's members are
         // read from, and the pointer that holds it is this level's `field`.
@@ -930,6 +931,54 @@ bool read_layouts(const Json& document, const char* key, const char* what,
     return true;
 }
 
+// The most statements one structure's or payload's filler may write. A member that is a structure
+// is that structure's statements once per element, so nesting multiplies: a file can ask for more
+// generated code than a build should carry, and this is the bound that says so at the point the
+// file is read rather than in a generator that runs until the machine gives up. It is also what
+// bounds how deep a member nests, since every level adds at least one statement. The layouts this
+// harness imports are a couple of statements per entry; this is far past anything an SDK declares.
+inline constexpr std::size_t kMaxWrittenStatements = 4096u;
+
+// The number of elements a member's declaration has - one for a member with no extent - or zero
+// when the text is not something a declaration can carry. The extent is written verbatim into the
+// generated struct, so it has to be a number: an expression there is a name the generated file has
+// no way to resolve, and a zero-length array is not C++ at all.
+//
+// Not `noexcept`, because it builds the name to check it and that allocates - the layouts reader
+// answers a failure with its own error, and terminating the generator instead would say nothing
+// about the file.
+std::size_t member_elements(const std::string& member)
+{
+    const std::size_t open = member.find('[');
+    if (!is_identifier(member.substr(0, open)))
+    {
+        return 0u;
+    }
+    if (open == std::string::npos)
+    {
+        return 1u;
+    }
+    const std::string extent = member.substr(open);
+    if (extent.size() < 3u || extent.back() != ']')
+    {
+        return 0u;
+    }
+    std::size_t elements = 0;
+    for (std::size_t index = 1; index + 1 < extent.size(); ++index)
+    {
+        if (extent[index] < '0' || extent[index] > '9')
+        {
+            return 0u;
+        }
+        elements = elements * 10u + static_cast<std::size_t>(extent[index] - '0');
+        if (elements > 65536u)
+        {
+            return 0u;
+        }
+    }
+    return elements;
+}
+
 } // namespace
 
 bool Interfaces::from_json(const Json& document, Interfaces& out, std::string& error)
@@ -1000,6 +1049,80 @@ bool Interfaces::from_json(const Json& document, Interfaces& out, std::string& e
         return false;
     }
 
+    // The names this file declares are written into generated C++ as types - `struct <name>`, the
+    // trait for it, and, since a member may name one, the type of a member - so a name has to be an
+    // identifier, and one name has to be one declaration. Both used to be written out exactly as
+    // the file said them, and the compiler's complaint about the generated file was the only sign
+    // that the layouts were the problem.
+    std::set<std::string> declared_names;
+    const auto declare = [&](const std::string& where, const std::string& name)
+    {
+        if (!is_identifier(name))
+        {
+            error = where + ": '" + name +
+                    "' cannot be a name here: letters, digits and underscores only, and not "
+                    "starting with a digit";
+            return false;
+        }
+        if (!declared_names.insert(name).second)
+        {
+            error = where + ": '" + name + "' is declared twice - one name is one declaration";
+            return false;
+        }
+        return true;
+    };
+    for (std::size_t index = 0; index < parsed._value_types.size(); ++index)
+    {
+        if (!declare("value_types[" + std::to_string(index) + "]",
+                     parsed._value_types[index].name))
+        {
+            return false;
+        }
+    }
+    for (std::size_t index = 0; index < parsed._structures.size(); ++index)
+    {
+        if (!declare("structures[" + std::to_string(index) + "]", parsed._structures[index].name))
+        {
+            return false;
+        }
+    }
+    for (std::size_t index = 0; index < parsed._events.size(); ++index)
+    {
+        if (!declare("events[" + std::to_string(index) + "]", parsed._events[index].name))
+        {
+            return false;
+        }
+    }
+
+    // And what a member is called, which is written verbatim into the declaration. Its extent has
+    // to be a count, because that is the one kind of expression the generated file can carry.
+    for (std::size_t index = 0; index < parsed._structures.size(); ++index)
+    {
+        for (const auto& declared_member : parsed._structures[index].members)
+        {
+            if (member_elements(declared_member.second) == 0u)
+            {
+                error = "structures[" + std::to_string(index) + "] (" +
+                        parsed._structures[index].name + "): '" + declared_member.second +
+                        "' cannot be a member name - a name and, at most, one extent of digits";
+                return false;
+            }
+        }
+    }
+    for (std::size_t index = 0; index < parsed._events.size(); ++index)
+    {
+        for (const auto& declared_member : parsed._events[index].members)
+        {
+            if (member_elements(declared_member.second) == 0u)
+            {
+                error = "events[" + std::to_string(index) + "] (" + parsed._events[index].name +
+                        "): '" + declared_member.second +
+                        "' cannot be a member name - a name and, at most, one extent of digits";
+                return false;
+            }
+        }
+    }
+
     // And the order the file declares them in is the order they are written in, so a member
     // that names a structure has to name one declared before the structure it is in - a
     // forward reference is a member of a type the generated file has not declared yet, and a
@@ -1026,9 +1149,58 @@ bool Interfaces::from_json(const Json& document, Interfaces& out, std::string& e
                 continue;
             }
             error = "structures[" + std::to_string(index) + "] (" + structure.name +
-                    "): the member '" + declared_member.second + "' is a " + declared_member.first +
+                    "): the member '" + declared_member.second + "' names " +
+                    declared_member.first +
                     ", and a member has to name a structure the file declares before the one it "
                     "is in";
+            return false;
+        }
+    }
+
+    // How much the fillers would write for each of these: every member is one statement, and a
+    // member that is a structure is that structure's statements once per element. The total is
+    // bounded because nesting multiplies, and the bound belongs here - at the point the file is
+    // read - rather than in a generator that would otherwise expand until the machine gave up.
+    std::map<std::string, std::size_t> statements;
+    const auto check_written = [&](const std::string& where, const InterfaceStructure& layout)
+    {
+        std::size_t total = 0;
+        for (const auto& declared_member : layout.members)
+        {
+            const auto nested = statements.find(declared_member.first);
+            total += 1u;
+            if (nested != statements.end())
+            {
+                total += member_elements(declared_member.second) * nested->second;
+            }
+            if (total > kMaxWrittenStatements)
+            {
+                break;
+            }
+        }
+        if (total > kMaxWrittenStatements)
+        {
+            error = where + " (" + layout.name + "): its members would write more than " +
+                    std::to_string(kMaxWrittenStatements) +
+                    " statements into the generated file, which is more than a layout is allowed "
+                    "to ask for";
+            return false;
+        }
+        statements.emplace(layout.name, total);
+        return true;
+    };
+    for (std::size_t index = 0; index < parsed._structures.size(); ++index)
+    {
+        if (!check_written("structures[" + std::to_string(index) + "]",
+                           parsed._structures[index]))
+        {
+            return false;
+        }
+    }
+    for (std::size_t index = 0; index < parsed._events.size(); ++index)
+    {
+        if (!check_written("events[" + std::to_string(index) + "]", parsed._events[index]))
+        {
             return false;
         }
     }

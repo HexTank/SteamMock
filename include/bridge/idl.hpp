@@ -69,6 +69,11 @@ class Idl
     std::vector<IdlCall> _calls;
 };
 
+// Whether a name can be written where this harness writes names into C++: as an identifier, an
+// export, and a type. Shared with the layouts reader, which writes the structures and payloads a
+// member may name - the same rule over the same kind of file.
+bool is_identifier(const std::string& name) noexcept;
+
 std::string render_api_stub(const Idl& idl, const Interfaces& interfaces);
 std::string render_exports_def(const Idl& idl);
 // `interfaces` is what says which interface each flat name belongs to, and how many slots one

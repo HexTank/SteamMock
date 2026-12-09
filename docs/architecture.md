@@ -232,8 +232,8 @@ the same expression a callback payload is filled by. An array of arithmetic elem
 element at a time from a JSON array. A member whose type is a structure the file declares is written
 from a JSON object, and an array of one from a JSON array of objects, each element field by field -
 so a layouts file can nest one structure in another as long as it declares the inner one first. A
-member the wire cannot carry field by field, such as a `void *`, is left as the caller had it rather
-than zeroed, because that memory belongs to the game.
+member the wire cannot carry field by field is left as the caller had it rather than zeroed, because
+that memory belongs to the game.
 
 ### A buffer and its length
 

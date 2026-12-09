@@ -319,11 +319,13 @@ void test_what_is_written()
         "{\"structures\":[{\"name\":\"Item_t\",\"size\":8,"
         "\"members\":[[\"uint32\",\"m_id\"],[\"float\",\"m_weight\"]]},"
         "{\"name\":\"Bag_t\",\"size\":24,"
-        "\"members\":[[\"Item_t\",\"m_item\"],[\"Item_t\",\"m_items[2]\"]]}],"
+        "\"members\":[[\"Item_t\",\"m_item\"],[\"Item_t\",\"m_items[2]\"]]},"
+        "{\"name\":\"Crate_t\",\"size\":48,\"members\":[[\"Bag_t\",\"m_bags[2]\"]]}],"
         "\"events\":[{\"name\":\"BagEvent_t\",\"size\":16,\"callback\":1235,"
         "\"members\":[[\"Item_t\",\"m_items[2]\"]]}],"
         "\"interfaces\":[{\"name\":\"ISteamUser\",\"version\":\"SteamUser020\","
         "\"slots\":[[\"Fill\",\"bool\",[[\"pBag\",\"Bag_t\",\"out\"]]],"
+        "[\"Pack\",\"bool\",[[\"pCrate\",\"Crate_t\",\"out\"]]],"
         "[\"GetSteamID\",\"uint64\"]]}]}";
     if (!reads(structured_document, structured, error))
     {
@@ -344,6 +346,12 @@ void test_what_is_written()
               nested.find("steammock::json_member(*field, \"m_id\")") != std::string::npos &&
               nested.find("target->m_item.m_id = static_cast<std::uint32_t>("
                           "steammock::as_uint64(*field1));") != std::string::npos);
+    // Two levels of arrays, which is what the numbering is for: the inner loop and its element are
+    // the same names one level down, and a body that used them again would not compile at -Wshadow.
+    check("an array of structures inside an array of structures numbers each level",
+          nested.find("steammock::json_member(item1, \"m_id\")") != std::string::npos &&
+              nested.find("target->m_bags[i].m_items[i1].m_id = static_cast<std::uint32_t>("
+                          "steammock::as_uint64(*field2));") != std::string::npos);
 }
 
 // And what it writes for a buffer the caller owns, which is the half of a call the arguments
@@ -519,6 +527,52 @@ void test_document()
                  "\"members\": [[\"Missing_t\", \"m_items[1]\"]]}], " +
                      one_version,
                  layouts, error));
+
+    // A name is written into generated C++ as a type, and one name is one declaration. Both used
+    // to go through as the file said them, so the only sign was a compiler error in the generated
+    // file rather than a rejection naming the layouts.
+    check("a name that is not an identifier is refused",
+          !reads("{\"structures\": [{\"name\": \"Item t; int x\", \"size\": 8, "
+                 "\"members\": [[\"float\", \"x\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("  and it says what a name may be",
+          error.find("Item t; int x") != std::string::npos &&
+              error.find("letters, digits and underscores") != std::string::npos);
+    check("two entries declared under one name are refused",
+          !reads("{\"structures\": [{\"name\": \"Item_t\", \"size\": 8, "
+                 "\"members\": [[\"float\", \"x\"]]}, "
+                 "{\"name\": \"Item_t\", \"size\": 8, \"members\": [[\"float\", \"y\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("  and it says the name is declared twice",
+          error.find("declared twice") != std::string::npos);
+    check("a member extent that is not a count is refused",
+          !reads("{\"structures\": [{\"name\": \"Item_t\", \"size\": 8, "
+                 "\"members\": [[\"float\", \"m_x[kCount]\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("  and it says what a member name may be",
+          error.find("m_x[kCount]") != std::string::npos &&
+              error.find("extent of digits") != std::string::npos);
+
+    // Nesting multiplies, so what one structure asks the filler to write is bounded. Each level
+    // here is ten elements of the level below it, which reaches the bound a few levels down.
+    check("a structure whose filler would write past the bound is refused",
+          !reads("{\"structures\": [{\"name\": \"Item_t\", \"size\": 8, "
+                 "\"members\": [[\"uint32\", \"m_id\"], [\"float\", \"m_weight\"]]}, "
+                 "{\"name\": \"Bag_t\", \"size\": 80, \"members\": [[\"Item_t\", \"m_items[10]\"]]}, "
+                 "{\"name\": \"Crate_t\", \"size\": 800, "
+                 "\"members\": [[\"Bag_t\", \"m_bags[10]\"]]}, "
+                 "{\"name\": \"Pallet_t\", \"size\": 8000, "
+                 "\"members\": [[\"Crate_t\", \"m_crates[10]\"]]}, "
+                 "{\"name\": \"Truck_t\", \"size\": 80000, "
+                 "\"members\": [[\"Pallet_t\", \"m_pallets[10]\"]]}], " +
+                     one_version,
+                 layouts, error));
+    check("  and it says which structure and that it is too much",
+          error.find("Truck_t") != std::string::npos &&
+              error.find("more than a layout is allowed") != std::string::npos);
 
     // The version's own name is what an unrecorded call name is derived from.
     check("two versions, named by their own interfaces",
