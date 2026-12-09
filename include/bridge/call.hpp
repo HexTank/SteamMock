@@ -93,9 +93,15 @@ inline const char* reply_cstring(const Json& reply, const char* fallback = "")
     {
         return fallback;
     }
-    static thread_local std::string buffer;
-    buffer = as_string(*ret);
-    return buffer.c_str();
+    // A thread_local string with a destructor makes the CRT register a per-thread
+    // destructor in this module. A game that unloads the stub while a thread that called
+    // a string-returning export is still alive leaves that destructor pointing into
+    // unmapped code. The pointer is the same deliberate leak dllmain.cpp uses for its
+    // session id, for the same reason.
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory) - deliberately never freed
+    static thread_local std::string* buffer = new std::string();
+    *buffer = as_string(*ret);
+    return buffer->c_str();
 }
 
 // Returns nullptr when the backend did not send this out-parameter, in which

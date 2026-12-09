@@ -413,7 +413,8 @@ void SqliteStore::merge_into(Profile& profile) const
 
     {
         Statement statement(_db,
-                            "SELECT name, achieved FROM profile_achievement WHERE profile = ?1");
+                            "SELECT name, achieved FROM profile_achievement WHERE profile = ?1"
+                            " ORDER BY name");
         if (statement.ok())
         {
             bind_text(statement.get(), 1, profile.name);

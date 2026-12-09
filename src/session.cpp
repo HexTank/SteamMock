@@ -40,7 +40,7 @@ std::int64_t to_int64(const Json& value, std::int64_t fallback)
     }
     if (value.is_number())
     {
-        return as_int64(value);
+        return as_int64(value, fallback);
     }
     if (value.is_boolean())
     {
@@ -696,8 +696,12 @@ constexpr HandlerEntry kHandlers[] = {
     // since both read the same number out of the same stat.
     {"SteamAPI_ISteamUserStats_GetStat", &h_get_stat},
     {"SteamAPI_ISteamUserStats_GetStat0", &h_get_stat},
+    {"SteamAPI_ISteamUserStats_GetStatInt32", &h_get_stat},
+    {"SteamAPI_ISteamUserStats_GetStatFloat", &h_get_stat},
     {"SteamAPI_ISteamUserStats_SetStat", &h_set_stat},
     {"SteamAPI_ISteamUserStats_SetStat0", &h_set_stat_float},
+    {"SteamAPI_ISteamUserStats_SetStatInt32", &h_set_stat},
+    {"SteamAPI_ISteamUserStats_SetStatFloat", &h_set_stat_float},
     {"SteamAPI_ISteamUserStats_UpdateAvgRateStat", &h_update_avg_rate_stat},
     {"SteamAPI_ISteamUserStats_GetAchievement", &h_get_achievement},
     {"SteamAPI_ISteamUserStats_SetAchievement", &h_set_achievement},

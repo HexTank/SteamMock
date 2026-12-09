@@ -5,12 +5,13 @@
 | Piece | Where | Responsibility |
 | --- | --- | --- |
 | Trampolines | `src/generated/api_stub.cpp` | One exported function per IDL entry. Marshals arguments, sends the call, reads the reply, falls back to a default. |
-| Interfaces | `src/generated/api_interfaces.cpp`, `include/bridge/synth.hpp` | One object per interface version, handed out for a version string. Its slots forward into the same protocol as the trampolines, so a generated slot body is one line. |
+| Interfaces | `src/generated/api_interfaces.cpp`, `include/bridge/synth.hpp` | One object per version string and user handle, handed out when a game asks for the string. Its slots forward into the same protocol as the trampolines, so a generated slot body is one line. |
 | Client | `src/client.cpp` | One connection per process, the handshake, request and reply sequencing, offline behaviour, and the promise that nothing throws into the game. |
+| Overlay windows | `src/overlay_window.cpp`, `src/overlay_window.hpp` | One borderless, always-on-top window per game, drawn from the same snapshots as the live view. The live view owns them because it is the only process with a GL context; Shift+Tab acts on the game whose window has focus. |
 | Transport | `src/transport_tcp.cpp` | Framed loopback TCP, behind `bridge/transport.hpp` so another implementation can replace it. See [what replacing it would take](#the-socket-layer-and-what-replacing-it-would-take). |
 | Protocol | `include/bridge/frame.hpp`, `include/bridge/protocol.hpp` | The 4-byte length prefix, the version stamp, and the shape of a reply. Both halves link this one definition. |
 | Server | `src/server.cpp` | Accepts sessions, resolves each call, writes a transcript, and hands out snapshots of what it has seen. |
-| Session | `src/session.cpp` | The per-game state machine: identity, language, app id, stats, achievements. |
+| Session | `src/session.cpp` | The per-game state machine: identity, language, app id, stats, achievements, and the overlay state a game can observe. |
 | Scenario | `src/scenario.cpp` | Which profile a connecting game gets, and which calls a scenario overrides. |
 | The world | `src/lobby.cpp`, `src/leaderboard.cpp`, `src/inventory.cpp` | The state no single session can answer: the lobbies and their members, the leaderboards the run's players have posted scores to, and the item catalogue beside what each player holds. Each outlives the sessions that made it. |
 | The state file | `include/bridge/store.hpp`, `src/store.cpp` | The one thing here that outlives the *process*: what games wrote, kept in a SQLite database a run was pointed at with `--state`. Absent unless someone asks for it, in which case it is what a profile is merged from when a game connects and what a write goes to as it is made. |
@@ -30,15 +31,16 @@ is a DLL a game loads, the backend is a program a person starts.
    `{"type":"call","seq":N,...}`, and blocks for the matching reply. Loopback latency is
    microseconds, and the timeout is a ceiling rather than a target. It is `STEAMMOCK_TIMEOUT_MS`,
    2000 ms by default.
-4. `Server` hands the call to `Dispatcher::answer`. That tries the scenario first, then the session,
-   and reports which of the two spoke. It answers with `answer: "handled"` plus `ret` and `out`, or
-   with `answer: "default"`.
+4. `Server` resolves the call, in one order: a live override, a scenario's `overrides` entry, the
+   worlds (lobby, leaderboard, inventory), the scenario's own `scripted` answer, and finally the
+   session's state. Whichever rung spoke is recorded in the transcript's `via`. The reply is
+   `answer: "handled"` plus `ret` and `out`, or `answer: "default"`.
 5. On `handled`, the trampoline converts the return value to its declared type and writes the
    out-parameters back through the pointers the game passed in. On anything else, whether that is
    declined, unreachable, timed out or unparsable, it returns the default for its own return type.
 
 A call through an interface object starts at step 2 and follows the same path. The trampoline for
-`SteamInternal_CreateInterface` handed the game a singleton whose vtable is ours, so the slot the game
+`SteamInternal_CreateInterface` handed the game an object whose vtable is ours, so the slot the game
 calls is one of our functions. That function names the call, sends what the game passed, and reads the
 reply the way a trampoline does. One scenario therefore answers both routes, and the transcript keeps
 one vocabulary for one API.
@@ -53,13 +55,14 @@ costs a game whose backend has stopped answering.
 
 The server works the other way round. It accepts on one thread and serves each connection on a thread
 of its own, because one game per connection is the model and there are only ever a few. Everything
-mutable, meaning the sessions, the records, the counters and the transcript, sits behind one mutex,
-and the code holds no lock while it reads or writes a frame. A front end that wants to draw the
-current state calls `sessions()` or `records()` and gets a copy, so it never looks at state that is
-changing underneath it. The history it gets is a window of the last 20,000 calls,
-`Server::kMaxRecords`, because a game that polls can make thousands a second. The transcript keeps
-every call, and a reader's cursor is an absolute position in the run rather than an offset into the
-window, which is what `records_begin()` and `records_since()` mean.
+mutable, meaning the sessions, the records and the counters, sits behind one mutex, and the transcript
+file has a second lock of its own so a game's next call does not wait for a disk write. The code holds
+no lock while it reads or writes a frame. A front end that wants to draw the current state calls
+`sessions()` or `records()` and gets a copy, so it never looks at state that is changing underneath
+it. The history it gets is a window of the last 20,000 calls, `Server::kMaxRecords`, because a game
+that polls can make thousands a second. The transcript keeps every call, and a reader's cursor is an
+absolute position in the run rather than an offset into the window, which is what `records_begin()`
+and `records_since()` mean.
 
 The stub has no background thread, and that is deliberate. No unsolicited message has to be handled,
 and the DLL does nothing surprising at load time. Callbacks arrive inside the game's own
@@ -157,11 +160,13 @@ with objects of its own.
 
 `SteamInternal_CreateInterface` is still a generated trampoline like every other call. It asks the
 backend first, so a scenario can answer it and the transcript records the request, and it hands out
-one of ours only when nobody answered. That object is a singleton per version string, built from
-`gen/steam_interfaces.json`. [development.md](development.md#interface-layouts) covers where those
-layouts come from.
+one of ours only when nobody answered. That object is not one singleton per version string: the stub
+keeps one per version string **and user handle**, because a process that hosts is a customer and a
+game server on the same version string and the object is the only thing that can say which end made a
+call. Both are built from `gen/steam_interfaces.json`. [development.md](development.md#interface-layouts)
+covers where those layouts come from.
 
-Three decisions keep that from being 1,320 hand-written functions, which is the number of slots the
+Three decisions keep that from being 2,366 hand-written functions, which is the number of slots the
 layouts imported here declare:
 
 * **The declarations speak the wire's types, not an SDK's.** An enum is an int, `CSteamID` is eight
@@ -171,7 +176,7 @@ layouts imported here declare:
   and the calling convention.
 * **What does not differ per slot is written once.** Building the request, sending it and reading the
   reply has nothing to do with any one signature, so it is one out-of-line function in
-  `src/synth.cpp`. In the header it cost a copy in each of the 820 distinct signatures the file
+  `src/synth.cpp`. In the header it cost a copy in each of the 968 distinct signatures the file
   declares, and 700 KB of the DLL's code when that was measured. The calls are pooled too: the same
   call with the same arguments declared in six versions is one entry, and the linker folds the
   identical thunks that reach it.
@@ -289,12 +294,13 @@ copies and cannot. Deliberate, and said out loud in `bridge/store.hpp`: one Stea
 stats is not what keeping state is meant to mean.
 
 **The store speaks this domain, not SQL.** `bridge/store.hpp` names no SQLite type and no query; its
-methods are "a stat a game wrote", "the boards the store holds", "an inventory, by player". So
-everything that knows what the file *is* sits in `src/store.cpp`, and the seven tables are a decision one
-translation unit holds rather than one every caller reads past. Nothing there is app-scoped, and that is
-a mirror rather than an oversight: a board is keyed by its name and an inventory by the player holding
-it, exactly as the worlds key themselves in memory, so two apps with a board of the same name share one
-row for the same reason they share one board within a run.
+methods are "a stat a game wrote", "the boards the store holds", "an inventory, by player". So in the
+backend, everything that knows what the file *is* sits in `src/store.cpp`, and the seven tables are a
+decision one translation unit holds rather than one every caller reads past. Only the store test opens
+the file directly, to write a row by hand and to refuse a file from another schema. Nothing there is
+app-scoped, and that is a mirror rather than an oversight: a board is keyed by its name and an
+inventory by the player holding it, exactly as the worlds key themselves in memory, so two apps with a
+board of the same name share one row for the same reason they share one board within a run.
 
 **The free end is that it is a database.** A person can read it, and add to it, with any SQLite client.
 Nothing in this repository is needed for that, and it is not decoration: a friend added with a prompt is
@@ -314,9 +320,10 @@ it. The file is therefore kept in SQLite's write-ahead log, and
 
 ## Where the next features attach
 
-* **A live view** needs no restructuring. `Server` already exposes the two snapshots a panel draws:
-  the connected and recently disconnected sessions with their profiles and stats, and the call history
-  with what each call resolved to.
+* **Another panel** in the live view is built on the two snapshots a panel draws: `sessions()` gives
+  the connected and recently disconnected sessions with their profiles and stats, and `records_since()`
+  gives the call history with what each call resolved to. A new panel reads the same data rather than
+  adding state to the server.
 * **A reader thread in the stub** is what would reach a game that has stopped calling anything. No
   thread is needed while the game pumps, because the backend sends a payload on the reply to a call the
   game already made, and the stub hands it to the game's own `CCallbackBase` object inside the game's
@@ -333,10 +340,10 @@ it. The file is therefore kept in SQLite's write-ahead log, and
 * A returned string is copied into a per-thread buffer that stays valid until the next call on that
   thread, because the reply it came from dies with the call. A game that stores the pointer would read
   the next call's text. Games normally copy immediately.
-* Interface pointers are tokens, except where they are objects of ours. A scenario answers
-  `SteamInternal_CreateInterface`, so the backend sees that same number back on every later call and
-  cannot dereference it. A version string the stub has layouts for is the other case: the game gets a
-  real object whose vtable is ours, and its calls arrive as calls like any other.
+* Interface pointers are tokens, except where they are objects of ours. A scenario that answers
+  `SteamInternal_CreateInterface` hands the game a number, so the backend sees that same number back on
+  every later call and cannot dereference it. A version string the stub has layouts for is the other
+  case: the game gets a real object whose vtable is ours, and its calls arrive as calls like any other.
 * Scalars, C strings, pointers and out-parameters travel. A structure passed or returned by value does
   not: the stub reports the call, sends the structure's bytes as null, and gives the caller a zeroed
   one back rather than inventing a value. A structure the layouts name as an out-parameter works, and

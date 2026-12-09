@@ -267,7 +267,11 @@ bool Client::call(std::string_view name, const Json& args, Json& reply) noexcept
         const Json* sequence = json_member(message, "seq");
         if (sequence == nullptr || as_int64(*sequence) != static_cast<std::int64_t>(_sequence))
         {
+            // The stream is out of step, so the next reply would be read as this call's.
+            // Closing makes the next call dial again, which is the transport's own rule
+            // for every other way a round trip can fail.
             log_write(LogLevel::warn, "ignoring a reply that does not match the request");
+            _transport->close();
             return false;
         }
 

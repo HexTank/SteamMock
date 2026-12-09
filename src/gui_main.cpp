@@ -1163,7 +1163,7 @@ class LiveView
         for (std::size_t index = 0; index < exported; ++index)
         {
             // The name and the signature both go through the filter, so "pchName" and "float*"
-            // each find the calls that take one - which is how a person picks a row out of 826.
+            // each find the calls that take one - which is how a person picks a row out of 1,125.
             std::string filterable(calls[index].name);
             filterable += call_signature(calls[index]);
             if (!_known_filter.PassFilter(filterable.c_str()))
@@ -1243,7 +1243,7 @@ class LiveView
         }
 
         // Taken once a frame rather than once a row: the server hands the overrides back by
-        // value, and asking 826 times a frame to look at two of them is not worth doing. Both
+        // value, and asking 1,125 times a frame to look at two of them is not worth doing. Both
         // rungs are taken: what the keyboard set, and what the file declared underneath it.
         _in_force = overrides();
         _declared = scenario_overrides();
@@ -1251,7 +1251,7 @@ class LiveView
         std::size_t exported = 0;
         const SurfaceCall* calls = steammock::api_surface_calls(exported);
 
-        // The rows to draw, with a header wherever the interface changes. A flat list of 826
+        // The rows to draw, with a header wherever the interface changes. A flat list of 1,125
         // names is a list nobody reads: the interface is what a game's own code names, so the
         // surface is shown under the same headings a person already has in mind.
         const std::vector<ConfigRow> rows = config_rows(calls, exported);
@@ -1674,7 +1674,7 @@ class LiveView
     // that a row can look itself up, the identity those overrides are being set for, and one row
     // at a time open for editing - which is why one buffer is enough for the entry being typed.
     // `_only_overridden` is how what is in force is read in one place rather than hunted for
-    // among 826 rows.
+    // among 1,125 rows.
     ImGuiTextFilter _known_filter;
     // Every override the server holds and every one the file declares, both as (profile, call,
     // entry), taken once a frame. Copies: the server owns them, and a window that kept its own

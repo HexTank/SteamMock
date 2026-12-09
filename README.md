@@ -21,7 +21,7 @@ own test app runs against it through a lobby, a match, a leaderboard and its inv
 
 | Status | Steam area | What a game gets |
 | --- | --- | --- |
-| 🟢 | Lobbies and matchmaking | rooms, their members, ready-up, lobby chat |
+| 🟢 | Lobbies and matchmaking | rooms, their members, ready-up |
 | 🟢 | Peer to peer networking | connections, packets, and a session per end of a process |
 | 🟢 | Login and identity | who the player is, names after they leave, a peer let in on its ticket |
 | 🟢 | App id, language, build id | answered from the profile the game was matched to |
@@ -35,7 +35,7 @@ own test app runs against it through a lobby, a match, a leaderboard and its inv
 Valve's own test app exercises the green rows end to end. Two clients meet in a lobby, authenticate
 each other, play a match, post a score to a leaderboard, and read their inventory off its own stats
 screen. [development.md](docs/development.md#what-the-backend-answers) has the per-interface detail,
-including the calls one run made and the 17 interfaces with nothing built in.
+including the calls one run made and the interfaces with nothing built in.
 
 A red row is not a failure. The game gets the value it would see with Steam absent, so it keeps going
 rather than being told something invented. Nothing here answers ownership, entitlement or licensing,
@@ -86,10 +86,11 @@ the tests, and what to check [when nothing appears](docs/development.md#when-not
   The entries a scenario's own `overrides` block declares are drawn here too, marked as the file's.
   A name several slots share would carry the number of them,
   because a C function cannot be overloaded and an override on it covers all of them; with the imports
-  this tree carries, no name is shared. `answers now` is what this run saw the call give, the filter
-  narrows 826 rows, and `set only` reads back what is in force. An entry is a `scripted` entry, so `ret`,
-  `out` and `then` mean here what they mean in a scenario file; Enter sets it, and an empty box takes it
-  off. An answer set this way needs no restart, and is recorded as `via: live`.
+  this tree carries, four names are shared by two slots. `answers now` is what this run saw the call
+  give, the filter narrows 1,125 rows, and `set only` reads back what is in force. An entry is a
+  `scripted` entry, so `ret`, `out` and `then` mean here what they mean in a scenario file; Enter sets
+  it, and an empty box takes it off. An answer set this way needs no restart, and is recorded as
+  `via: live`.
 * **Overlay.** Each game gets its own overlay window, placed over that game's frame the way Steam's
   is, and Shift+Tab acts on whichever game has focus - two clients run two overlays, each over its
   own window. It opens the page the game asked Steam for - friends, achievements, stats, a web or

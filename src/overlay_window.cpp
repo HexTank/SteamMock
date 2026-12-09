@@ -404,6 +404,9 @@ void OverlayWindows::open_window(Entry& entry, const SessionSnapshot& game)
     glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
     glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
     glfwWindowHint(GLFW_TRANSPARENT_FRAMEBUFFER, GLFW_TRUE);
+    // Hidden until place() has moved it over its game. A visible window created at the
+    // platform's default position is a topmost box at the top-left for one frame.
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     entry.window = glfwCreateWindow(640, 480, "Steam overlay", nullptr, nullptr);
     if (entry.window == nullptr)
     {
@@ -658,11 +661,19 @@ bool OverlayWindows::toggle_foreground(Server& server,
 
 void OverlayWindows::clear()
 {
+    // close_window destroys each overlay's ImGui and GL context, and both libraries
+    // leave no context current afterwards. The caller still has its own backend to shut
+    // down, and that dereferences the current ImGui context, so put back what was current
+    // before the first window went away.
+    GLFWwindow* previous_window = glfwGetCurrentContext();
+    ImGuiContext* previous_context = ImGui::GetCurrentContext();
     for (const std::unique_ptr<Entry>& entry : _entries)
     {
         close_window(*entry);
     }
     _entries.clear();
+    glfwMakeContextCurrent(previous_window);
+    ImGui::SetCurrentContext(previous_context);
 }
 
 } // namespace steammock

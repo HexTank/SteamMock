@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <set>
 #include <string>
@@ -660,6 +662,29 @@ void test_stats()
           out_int(session.handle("SteamAPI_ISteamUserStats_GetStat", name_argument("Deaths")),
                   "pData") == 9);
 
+    // SDK 1.51 and later spell the same two slots ...Int32 and ...Float. A game built
+    // against those headers calls those names, and the state machine has to answer both
+    // generations or the newer one silently loses every stat read and write.
+    Json modern_write = name_argument("Deaths");
+    modern_write["nData"] = Json(11);
+    check("the modern int32 write name is accepted",
+          steammock::as_bool(
+              session.handle("SteamAPI_ISteamUserStats_SetStatInt32", modern_write).ret));
+    check("and the modern int32 read name sees it",
+          out_int(session.handle("SteamAPI_ISteamUserStats_GetStatInt32",
+                                 name_argument("Deaths")),
+                  "pData") == 11);
+
+    Json modern_float = name_argument("Deaths");
+    modern_float["fData"] = Json(12.5);
+    check("the modern float write name is accepted",
+          steammock::as_bool(
+              session.handle("SteamAPI_ISteamUserStats_SetStatFloat", modern_float).ret));
+    const Answer modern_read =
+        session.handle("SteamAPI_ISteamUserStats_GetStatFloat", name_argument("Deaths"));
+    check("and the modern float read name sees the whole part",
+          steammock::as_bool(modern_read.ret) && out_real(modern_read, "pData") == 12.0);
+
     // An average rate is a count the game reports with the session it took, and what it reads
     // back afterwards is the rate for that session.
     Json rate = name_argument("AverageSpeed");
@@ -914,6 +939,22 @@ void test_scenarios()
     check("a scenario that is not there reports why",
           !Dispatcher::load_file("no/such/scenario.json", nowhere, why) && !why.empty());
 
+    // A file that parses but says something the dispatcher refuses is not a load that
+    // succeeded. The callers print `error` only when `load_file` says false.
+    const std::filesystem::path bad_path =
+        std::filesystem::temp_directory_path() / "steammock-bad-scenario.json";
+    {
+        std::ofstream out(bad_path, std::ios::binary | std::ios::trunc);
+        out << "{\"overrides\":[]}";
+    }
+    Dispatcher broken;
+    std::string broken_why;
+    const bool broken_ok = Dispatcher::load_file(bad_path.string(), broken, broken_why);
+    check("a scenario that says something invalid fails to load",
+          !broken_ok && !broken_why.empty());
+    std::error_code ignored;
+    std::filesystem::remove(bad_path, ignored);
+
     // The `overrides` block: the file stating what it is testing. It is read at startup like
     // everything else in the file, so an entry that cannot be answered is refused then rather
     // than discovered by a game at call time.
@@ -960,6 +1001,17 @@ void test_scenarios()
                            bad_scope));
     const Dispatcher refused_scope(bad_scope);
     check("and is refused", refused_scope.load_error().find("for") != std::string::npos);
+
+    Json missing_scope;
+    check("an override scoped to a profile that is not there parses",
+          steammock::parse(
+              "{\"profiles\":{\"default\":{\"app_id\":1},"
+              "\"second_player\":{\"app_id\":1}},"
+              "\"overrides\":{\"SteamAPI_Init\":{\"ret\":false,\"for\":\"second_playr\"}}}",
+              missing_scope));
+    const Dispatcher refused_missing_scope(missing_scope);
+    check("and the missing profile is refused at load",
+          refused_missing_scope.load_error().find("second_playr") != std::string::npos);
 
     Json only_a_scope;
     check("an override that says nothing but whose call it is parses",

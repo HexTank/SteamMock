@@ -33,6 +33,7 @@
 # ---------------------------------------------------------------------------
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -463,8 +464,14 @@ def main(argv):
     if args.rig:
         rig = os.path.abspath(args.rig)
         transcript = args.transcript or os.path.join(rig, "transcript.jsonl")
-        logs = args.logs if args.logs is not None else \
-            [os.path.join(rig, name) for name in ("a.log", "b.log", "c.log")]
+        if args.logs is not None:
+            logs = args.logs
+        else:
+            # One log per client, a.log to p.log. Reading only the first three dropped
+            # every session past the third from the callback story of a crowd run.
+            logs = sorted(
+                path for path in glob.glob(os.path.join(rig, "*.log"))
+                if os.path.basename(path) != "game-output.log")
         game_output = args.game_output or os.path.join(rig, "game-output.log")
     else:
         transcript = args.transcript

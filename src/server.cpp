@@ -564,7 +564,7 @@ void Server::set_overlay_active(const std::string& session_id, bool active, bool
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return;
     }
@@ -583,7 +583,7 @@ void Server::open_overlay(const std::string& session_id, const std::string& dial
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return;
     }
@@ -603,7 +603,7 @@ bool Server::invite_from_overlay(const std::string& session_id, std::uint64_t fr
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return false;
     }
@@ -620,7 +620,7 @@ bool Server::invite_to_current_lobby(const std::string& session_id, std::uint64_
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return false;
     }
@@ -832,7 +832,7 @@ bool Server::accept_invite(const std::string& session_id, std::uint64_t lobby)
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return false;
     }
@@ -849,7 +849,7 @@ bool Server::decline_invite(const std::string& session_id, std::uint64_t lobby)
 {
     std::scoped_lock lock(_mutex);
     Session* session = find_session(session_id);
-    if (session == nullptr)
+    if (session == nullptr || !session->connected())
     {
         return false;
     }

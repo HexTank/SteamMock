@@ -155,7 +155,9 @@ try {
     # test of their own; checking them here would report on the generator twice.
     $files = @(Get-ChildItem src/*.cpp, tests/*.cpp | Select-Object -ExpandProperty FullName)
     if (-not $gui) {
-        $files = @($files | Where-Object { $_ -notlike '*gui_main.cpp' })
+        $files = @($files | Where-Object {
+            $_ -notlike '*gui_main.cpp' -and $_ -notlike '*overlay_window.cpp'
+        })
     }
     if ($files.Count -eq 0) {
         Write-Host 'no files were found to check, which is not the same as clean.'

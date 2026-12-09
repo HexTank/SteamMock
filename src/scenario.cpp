@@ -101,7 +101,7 @@ bool Dispatcher::load_file(const std::string& path, Dispatcher& out, std::string
         return false;
     }
     out.configure(scenario, &error);
-    return true;
+    return out.load_error().empty();
 }
 
 void Dispatcher::configure(const Json& scenario, std::string* error)
@@ -267,6 +267,22 @@ void Dispatcher::configure(const Json& scenario, std::string* error)
                     return;
                 }
                 scope = as_string(*target);
+                // A string naming no profile in this file is the same silence a friend or
+                // a match rule naming one would be: the override can never match, and the
+                // run looks plausible while the thing being tested is not in force.
+                if (!scope.empty() && find_profile(scope) == nullptr)
+                {
+                    _error = "overrides." + call + ".for names '" + scope +
+                             "', which is not a profile in this scenario";
+                    if (error != nullptr)
+                    {
+                        *error = _error;
+                    }
+                    _profiles.clear();
+                    _match.clear();
+                    _overrides.clear_all();
+                    return;
+                }
             }
             Json answer = entry;
             answer.erase("for");

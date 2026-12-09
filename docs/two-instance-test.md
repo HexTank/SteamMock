@@ -20,7 +20,11 @@ It copies the game out of the Steam library into `%TEMP%\sw-two\game`, puts the
 1. **instance A** takes the main menu's *Create Lobby*, three downs and a return, and
    the world mints the first lobby id, `109775240917155840`;
 2. **instance B** is launched with `+connect_lobby <id>`, which is the game's own
-   command line, so it walks into the lobby with no keypresses at all;
+   command line, so it walks into the lobby with no keypresses at all. `-ByInvite`
+   replaces that route for every guest after the first: the guest starts with no
+   arguments, the host is driven to the lobby's *Invite Friend* item, and the guest
+   joins because Steam told it the room. The command line stays the default, because
+   the runs of record were taken with it and the two routes are meant to be compared;
 3. both players choose *Set myself as Ready*, and the owner chooses *Start game*.
 
 It then stops everything, so the transcript can be read, and prints what the
@@ -68,8 +72,8 @@ The form is the same run of record with one more client:
 pwsh -File tools\two-instance-test.ps1 -Clients 4 -Gui -WaitAfterStart 100
 ```
 
-Ten of those, back to back, is what a set looks like:
-`.reasonix\scratch\soak.ps1 -Clients 4 -Runs 10 -KeepTranscripts -Root %TEMP%\sw-set4`
+Ten of those, back to back, is what a set looks like. A soak script kept outside this
+repository drives that form with `-Clients 4 -Runs 10 -KeepTranscripts -Root %TEMP%\sw-set4`,
 records a row per run and writes `summary.txt`. The set of 29 Sep 2026 came out the same
 in every one of the ten:
 

@@ -30,7 +30,8 @@ Every message has `type`, and `v` for the protocol version, currently `1`.
 | `exe` | Executable file name, for match rules and for the transcript. |
 | `arch` | `x64` or `x86`. |
 | `pid` | Windows process id. |
-| `module` | Fixed string identifying the stub build. |
+| `module` | A fixed label for the stub, currently `steam_api stub`. It does not name the build. |
+| `profile` | Optional. The profile this game asks for by name, sent when `STEAMMOCK_PROFILE` is set. It wins over every match rule, and a name the scenario does not define refuses the connection. |
 
 ### `welcome`: backend to stub
 
@@ -48,8 +49,8 @@ Every message has `type`, and `v` for the protocol version, currently `1`.
 | `args` | Object of the call's arguments, keyed by the names in the IDL. |
 | `session` | Session id from the welcome, echoed back for the transcript. |
 
-One argument is not in the IDL. An `SteamAPI_ISteamNetworking_*` call made through a `hSteamUser`
-handle other than `0` carries that handle in `args`, under the name the SDK's own accessor gives it.
+One argument is not in the IDL. A `SteamAPI_ISteamNetworking_*` call made through a `hSteamUser`
+handle other than `0` carries that handle in `args` as `hSteamUser`.
 A process that hosts has a customer's `ISteamNetworking` and a game server's, both handed out for
 the same version string, and neither interface takes a user in any of its arguments, so the handle
 is the only thing that says which end asked. The end a read is served from and the end a send is
@@ -63,14 +64,23 @@ stamped with are both read off it.
 | `answer` | `"handled"`, or `"default"` for "no opinion, use your default". |
 | `ret` | Only when handled: the return value. |
 | `out` | Only when handled: object of out-parameter names to new values. |
+| `events` | Optional. An array of callbacks to hand the game on its next `RunCallbacks`, whether or not this call was answered. |
 
 `answer: "default"` is the important one. It is how the backend says "I know this call and I am not
 going to answer it", which is not the same as failing. The stub then returns what it would return
 with Steam not running, and records the call as unanswered.
 
-### `bye`: either side
+An entry in `events` is `{"event": "<callback name>", "in": {...}}`, where `in` carries the payload's
+fields. An entry may also carry `"side": "game server"` or `"side": "client"` when the payload belongs
+to one end of a process that hosts; one without a `side` is the customer's. The stub queues these and
+delivers them through the game's own callback registry, never from inside the call that happened to
+carry them.
 
-Sent when a side is closing cleanly. EOF means the same thing, and is the normal way a game leaves.
+### `bye`: stub to backend
+
+The backend accepts a `bye` from a stub and closes the connection; it does not send one. EOF means the
+same thing, and is the normal way a game leaves, because the stub closes its socket rather than
+writing a goodbye.
 
 ## Types
 
@@ -112,6 +122,7 @@ name is unknown, and so does this.
 
 ## Versioning
 
-`v` is checked by both sides. A mismatch is logged and the call unanswered rather than guessed at.
-One that silently mis-parses is worse than one that says so. Adding a message type or a field does
-not need a version bump; changing the meaning of an existing one does.
+`v` is written by both sides on every message, and carries the version the build was made with.
+Nothing refuses a mismatch today: the field is there so a future shape change can be detected rather
+than misread. Adding a message type or a field does not need a version bump; changing the meaning of
+an existing one does.

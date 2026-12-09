@@ -71,6 +71,11 @@ $game = Join-Path $RigDir 'game'
 $server = Join-Path $RepoRoot 'build\Release\steammock.exe'
 if ($Gui) { $server = Join-Path $RepoRoot 'build\Release\steammock_gui.exe' }
 $stub = Join-Path $RepoRoot 'build-w32\Release\steam_api64.dll'
+if (-not (Test-Path $stub)) {
+    # A 32-bit tree configured with -DSTEAMMOCK_STUB_NAME=steam_api, as the README
+    # shows, writes the other name. Either is the stub this rig wants.
+    $stub = Join-Path $RepoRoot 'build-w32\Release\steam_api.dll'
+}
 $scenario = Join-Path $RepoRoot 'scenarios\spacewar.json'
 $transcript = Join-Path $RigDir 'transcript.jsonl'
 
