@@ -1444,6 +1444,14 @@ void test_the_boards()
     check("  and remembers where the player was before",
           steammock::as_int64(*field_of(host_forced, "m_nGlobalRankPrevious")) == 2);
 
+    // A "none" upload is the menu asking where it stands without writing anything. The
+    // answer's score is the board's score for that player, not the number they passed.
+    const Answer host_read_only = upload(host, 0, 0);
+    check("a read-only upload reports the score already on the board",
+          steammock::as_int64(*field_of(host_read_only, "m_nScore")) == 900 &&
+              steammock::as_int64(*field_of(host_read_only, "m_bScoreChanged")) == 0 &&
+              steammock::as_int64(*field_of(host_read_only, "m_nGlobalRankNew")) == 1);
+
     // Now the menu's own read: a range of global ranks, top first, and a row out of it.
     Json download = of_board;
     download["eLeaderboardDataRequest"] = Json(0); // global

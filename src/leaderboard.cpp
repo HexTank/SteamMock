@@ -514,18 +514,20 @@ bool LeaderboardWorld::answer(const Session& session, const std::string& call, c
             static_cast<std::int32_t>(int_member(args, "eLeaderboardUploadScoreMethod", 0));
         const std::int32_t score = static_cast<std::int32_t>(int_member(args, "nScore", 0));
         const std::int32_t before = board->rank_of(me);
+        const LeaderboardRow* existing = board->find(me);
 
         if (method == kUploadScoreNone)
         {
             // Told not to write: the answer still says what the board looks like for this
-            // player, and nothing on it changes.
+            // player, and nothing on it changes. `m_nScore` is the score the board already
+            // has for them, not the number the caller passed in.
+            const std::int32_t stored = existing != nullptr ? existing->score : 0;
             out = from_leaderboard_calling(
                 id_value(_next_call++),
-                score_uploaded_payload(board->id, score, false, before, before));
+                score_uploaded_payload(board->id, stored, false, before, before));
             return true;
         }
 
-        const LeaderboardRow* existing = board->find(me);
         const bool better =
             existing == nullptr || is_better(board->sort_method, score, existing->score);
         const bool write = method == kUploadScoreForceUpdate || better;
