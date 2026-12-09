@@ -534,6 +534,9 @@ int run(int argc, char** argv)
                    value_of(values, "callback.peer_second") != "0",
                "first=" + value_of(values, "callback.peer_first") +
                    " second=" + value_of(values, "callback.peer_second"));
+    check_flat("an object that wants another payload size is not called",
+               value_of(values, "callback.wrong_size") == "0",
+               value_of(values, "callback.wrong_size"));
 
     // --- what the backend recorded ----------------------------------------
     std::printf("\n[:] what the backend recorded\n");

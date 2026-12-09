@@ -240,6 +240,15 @@ std::size_t wanted_size(void* object) noexcept
     return bytes > 0 ? static_cast<std::size_t>(bytes) : 0u;
 }
 
+// An object that does not answer the size query is called; one that answers with
+// another size is not. That is the SDK's own filter, and it is what keeps a payload
+// from reaching an object that registered for the id but wants something else.
+bool wants_payload(void* object, std::size_t payload_size) noexcept
+{
+    const std::size_t wanted = wanted_size(object);
+    return wanted == 0u || wanted == payload_size;
+}
+
 void call_object(void* object, const EventInfo& event, const Json* fields, std::uint64_t call,
                  bool call_result) noexcept
 {
@@ -396,14 +405,46 @@ void deliver_one(const Json& event) noexcept
                                             ? static_cast<std::int32_t>(as_int64(*id))
                                             : info->callback;
             const auto found = callbacks_by_id().find(wanted);
-            if (found != callbacks_by_id().end())
+            if (found != callbacks_by_id().end() && !found->second.empty())
             {
                 // Which object hears it. An answer to a game server's ticket check is for
                 // the end that asked, and that end is the first registered - a hosting
                 // process's game server comes up before its client has any peers.
                 // Everything else is the customer's and goes to the last registered.
+                // Either way the object has to say it wants a payload this size; one that
+                // wants another size registered for the same id is not called with it.
                 const bool for_game_server = as_string_member(event, "side") == kSideGameServer;
-                const std::size_t index = for_game_server ? 0u : found->second.size() - 1u;
+                const std::size_t payload_size = static_cast<std::size_t>(info->size);
+                std::size_t index = found->second.size();
+                if (for_game_server)
+                {
+                    for (std::size_t i = 0; i < found->second.size(); ++i)
+                    {
+                        if (wants_payload(found->second[i], payload_size))
+                        {
+                            index = i;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    for (std::size_t i = found->second.size(); i-- > 0;)
+                    {
+                        if (wants_payload(found->second[i], payload_size))
+                        {
+                            index = i;
+                            break;
+                        }
+                    }
+                }
+                if (index == found->second.size())
+                {
+                    log_write(LogLevel::warn,
+                              "no callback registered for id " + std::to_string(wanted) +
+                                  " wants " + std::to_string(payload_size) + " bytes");
+                    return;
+                }
                 object = found->second[index];
                 log_write(LogLevel::debug,
                           "delivering " + as_string(*name) + subject_of(fields) + " (" +

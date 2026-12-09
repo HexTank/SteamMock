@@ -227,6 +227,17 @@ const void* const kCountedVtable[] = {
     reinterpret_cast<const void*>(&counted_size),
 };
 
+// An object that claims to want one byte. It is registered for the same id as the
+// counting objects to prove a payload is filtered by its size rather than handed to
+// whichever object happened to be registered last.
+std::int32_t STEAMMOCK_TEST_CALL counted_wrong_size(void* STEAMMOCK_TEST_EDX) { return 1; }
+
+const void* const kWrongSizeVtable[] = {
+    reinterpret_cast<const void*>(&counted_run),
+    reinterpret_cast<const void*>(&counted_run_of_a_call_result),
+    reinterpret_cast<const void*>(&counted_wrong_size),
+};
+
 // ValidateAuthTicketResponse_t and P2PSessionRequest_t, as the SDK numbers them. The
 // layouts are Valve's data and are not part of the checkout, so these cannot be read out of
 // them here - and if either number ever moved, the objects below would not be called at all
@@ -550,10 +561,15 @@ int run()
 
     int peer_first = 0;
     int peer_second = 0;
+    int wrong_size = 0;
     CountedCallback first_customer{kCountedVtable, &peer_first};
     CountedCallback second_customer{kCountedVtable, &peer_second};
+    CountedCallback wrong_customer{kWrongSizeVtable, &wrong_size};
     register_callback(&first_customer, kP2PSessionRequest);
     register_callback(&second_customer, kP2PSessionRequest);
+    // Registered last, and its one-byte answer must not make it the object this payload
+    // reaches: the second customer wants the payload and this one does not.
+    register_callback(&wrong_customer, kP2PSessionRequest);
 
     // A packet addressed to this process's own id is the first thing these two ends say to
     // each other, which is what makes the world tell the receiver to accept the session -
@@ -565,6 +581,7 @@ int run()
     api_run_callbacks();
     std::printf("callback.peer_first=%d\n", peer_first);
     std::printf("callback.peer_second=%d\n", peer_second);
+    std::printf("callback.wrong_size=%d\n", wrong_size);
 
     // --- an inventory: a list and a text buffer the game itself owns -----------------------
     // The two shapes a call writes *into* the caller's own memory, which nothing above this
