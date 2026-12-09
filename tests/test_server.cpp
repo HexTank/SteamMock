@@ -1167,6 +1167,67 @@ void test_a_stalled_backend_costs_each_queued_caller()
     server.stop();
 }
 
+// A stop must not wait out a scenario's scripted delay. The worker checks the stopping
+// flag while it waits, so a run that is closing gets its thread back promptly.
+void test_stop_does_not_wait_out_a_delay()
+{
+    std::printf("[:] stopping during a scripted delay\n");
+
+    Json scenario;
+    const std::string text =
+        "{\"profiles\":{\"default\":{\"app_id\":480,\"scripted\":{\"SteamAPI_Init\":"
+        "{\"ret\":true,\"delay_ms\":5000}}}}}";
+    if (!steammock::parse(text, scenario))
+    {
+        check("the delayed scenario parses", false);
+        return;
+    }
+
+    steammock::ServerOptions options;
+    options.port = 0;
+    options.log_level = steammock::LogLevel::error;
+    steammock::Server server(steammock::Dispatcher(scenario), options);
+
+    std::string error;
+    if (!server.start(error))
+    {
+        check("the delayed server binds a free port", false);
+        return;
+    }
+
+    steammock::TcpTransport client;
+    Json reply;
+    if (!client.connect("127.0.0.1", server.port()) || !exchange(client, hello_message(), reply))
+    {
+        check("a client is attached", false);
+        server.stop();
+        return;
+    }
+
+    std::atomic<bool> calling{false};
+    std::thread caller(
+        [&]
+        {
+            calling.store(true, std::memory_order_release);
+            exchange(client, call_message("SteamAPI_Init", 1), reply);
+        });
+    while (!calling.load(std::memory_order_acquire))
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    // The worker is now inside the scripted delay, which is five seconds long.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    const auto began = std::chrono::steady_clock::now();
+    server.stop();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - began)
+                             .count();
+    caller.join();
+    check("stop returns before the scenario's delay is over", elapsed < 1500);
+    client.close();
+}
+
 // A megabyte through the wire, and the two caps that refuse more. Nothing in this harness has
 // ever sent one: the largest frame in a whole rig run is a 1 KB P2P packet carried as hex, and
 // the cap is 4 MB, so the middle of the range is untested in both directions - while a screenshot
@@ -1690,6 +1751,7 @@ int run()
     test_an_override_answers_one_game();
     test_a_connect_is_bounded_by_its_timeout();
     test_a_stalled_backend_costs_each_queued_caller();
+    test_stop_does_not_wait_out_a_delay();
     test_a_megabyte_goes_either_way();
     test_environment_numbers();
     test_the_history_is_a_window();

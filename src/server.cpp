@@ -1258,7 +1258,22 @@ std::string Server::handle_call(Session& session, const Json& message)
     {
         log(LogLevel::debug, name + ": waiting " + std::to_string(delay_ms) +
                                  " ms before answering, as the scenario says");
-        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+        // A stop cannot wait out the whole delay. The wait is sliced the way the reader's
+        // is, so a run that is stopping gets its worker back in a moment rather than after
+        // however long the scenario asked for.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+        while (!_stopping.load(std::memory_order_acquire))
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  deadline - std::chrono::steady_clock::now())
+                                  .count();
+            if (left <= 0)
+            {
+                break;
+            }
+            const auto slice = left > 50 ? 50 : left;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+        }
     }
 
     Answer answer;
