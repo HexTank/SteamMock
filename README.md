@@ -6,7 +6,7 @@ Born out of the constraints of multiplayer development and the need for a second
 second PC to test the UI/UX, invites most of all, this is a small Steam backend mock that speeds up
 that development.
 
-<img alt="The live view" src="docs/images/live-view.png" width="800">
+<img alt="The live view" src="docs/images/live-view-overview.png" width="800">
 
 *Two copies of one game running at once. The view lists each as its own session, with the calls it
 makes, what answered each one, how long it took, and the state that game is being told.*
@@ -98,6 +98,12 @@ one method apart, and the filter searches that as well as the name. With the imp
 carries, the filter has 1,125 rows to narrow. The entries a scenario's own `overrides` block declares
 are drawn here too, marked as the file's.
 
+<img alt="The config tab" src="docs/images/live-view-config.png" width="800">
+
+*The config tab: every exported call, grouped under the interface that declares it, with the
+signature that tells two overloads apart and the answer this run saw beside the box that overrides
+it.*
+
 Each entry carries three things worth knowing.
 
 * The **`for`** list is which game it answers for: `every game`, or one of the run's identities, which
@@ -116,6 +122,11 @@ Who the game thinks it is talking to: app id, Steam id, persona, language, and t
 achievements it has been told about. When the game is in a lobby, this is also where the live view
 invites another identity from the run into it.
 
+<img alt="The Game state panel" src="docs/images/live-view-game-state.png" width="800">
+
+*The game state panel: the room the game is in, the friend the run can invite into it, and the stats
+and achievements the backend is answering with.*
+
 * **Send test invite** plays the profile's first friend instead, so the card and the accept path can
   be tried with a single game attached. The invitation names a dummy endpoint rather than a real
   lobby.
@@ -128,6 +139,11 @@ invites another identity from the run into it.
 
 The overlay is a window of its own rather than a panel: each game gets one, placed over that game's
 frame the way Steam's is, so two clients run two overlays, each over its own window.
+
+<img alt="The overlay window over a game" src="docs/images/live-view-overlay.png" width="800">
+
+*The overlay over a game's frame: the invite dialog names the lobby, and the friends list sends one
+invitation when a friend is picked.*
 
 * Shift+Tab acts on whichever game has focus, and opens or closes that game's overlay. **Close** does
   the same.
